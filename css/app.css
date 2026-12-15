@@ -291,12 +291,6 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .res-big b { display: block; font-size: 30px; font-weight: 900; }
 .res-big small { opacity: .8; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 
-/* Desktop: show the app as a phone */
-@media (min-width: 600px) {
-  body { display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 30% 20%, #2c4448, #0e1719); }
-  #app { width: 390px; height: 844px; max-height: 96vh; min-height: 0; border-radius: 44px; border: 10px solid #0a0f10; box-shadow: 0 30px 80px rgba(0,0,0,.6); margin: 0; }
-}
-
 /* ---------- attached units ---------- */
 .attached-group { border-left: 4px solid var(--gold); background: var(--card); }
 .list-item.child { padding-left: 10px; background: #fbf8ef; }
@@ -308,3 +302,12 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .model.char { border-color: var(--gold); background: #fffaf0; }
 .abox .by { font-weight: 600; color: #8a6410; font-size: 12px; }
 .atk-k.gold-k { background: var(--gold); color: #1b1b1b; }
+
+/* ---------- unit photos ---------- */
+.li-badge, .tile-badge { overflow: hidden; }
+.li-badge img, .tile-badge img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-field { display: flex; align-items: center; gap: 12px; margin: 10px 0; }
+.photo-big { width: 96px; height: 96px; border-radius: 12px; background: var(--slate2); color: #fff; display: grid; place-items: center; font-weight: 900; font-size: 26px; overflow: hidden; flex: none; text-transform: uppercase; }
+.photo-big img { width: 100%; height: 100%; object-fit: cover; }
+.photo-btns { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.ds-photo { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }

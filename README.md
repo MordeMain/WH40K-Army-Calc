@@ -13,6 +13,7 @@ A phone web app for Warhammer 40,000 (11th edition) games: build armies, look up
   - Tap a weapon, then the enemy unit you're attacking. The app tells you how many dice to roll and what you need, applying Rapid Fire, Blast, Cleave, Heavy, cover, Lance, Anti, Melta, Torrent, Sustained/Lethal Hits, Devastating Wounds, invulnerable saves and Feel No Pain.
   - Enter your roll on the six dice: **tap** a face once per die you rolled with that number, **hold** to remove one. Faces that fail are greyed out; critical results are gold.
   - *Apply to game* removes the wounds/models from the enemy unit on both phones and logs the attack.
+- **Unit photos**: on any unit page (Library or the army editor) tap *+ Add photo* to pick a picture from your phone, for example of your own painted models. It is used for every unit of that datasheet, and your opponent sees it on your tiles in Play.
 - **Library**: every faction's datasheets, detachments, enhancements and stratagems, plus core stratagems, with search and filters.
 
 ## Online play setup (one time, free)

@@ -3,6 +3,7 @@ import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
 import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders } from './rules.js';
 import { playScreen } from './play.js';
+import { getPhoto, avatar, photoField } from './photos.js';
 
 const app = document.getElementById('app');
 let cleanup = null;
@@ -81,7 +82,7 @@ async function libraryFaction(fid) {
     if (libState.tab === 'units') {
       const list = f.units.filter(u => (libState.legends || !u.legends) && (libState.role === 'All' || u.role === libState.role) && (!q || u.name.toLowerCase().includes(q) || u.keywords.join(' ').toLowerCase().includes(q)));
       out.append(h('div', { class: 'count' }, list.length + ' units'), ...list.map(u => h('a', { class: 'list-item', href: `#/library/${fid}/u/${u.id}` },
-        h('div', { class: 'li-badge' }, initials(u.name)), h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, [u.role, u.costs[0] ? u.costs[0].cost + ' pts' : '', u.legends ? 'Legends' : ''].filter(Boolean).join(' · '))), h('span', { class: 'chev' }, '›'))));
+        h('div', { class: 'li-badge' }, avatar(u.name, getPhoto(u.id))), h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, [u.role, u.costs[0] ? u.costs[0].cost + ' pts' : '', u.legends ? 'Legends' : ''].filter(Boolean).join(' · '))), h('span', { class: 'chev' }, '›'))));
     } else if (libState.tab === 'dets') {
       for (const d of f.detachments.filter(d => !q || d.name.toLowerCase().includes(q))) {
         out.append(h('details', { class: 'det' },
@@ -109,7 +110,7 @@ async function libraryUnit(fid, id) {
   const ledBy = f.units.filter(x => x.leads.includes(u.id));
   const links = (label, list) => list.length ? h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, label),
     h('div', { class: 'chips' }, list.sort((a, b) => a.name.localeCompare(b.name)).map(x => h('a', { class: 'chip', href: `#/library/${fid}/u/${x.id}` }, x.name)))) : null;
-  main.append(datasheet(u),
+  main.append(h('div', { class: 'pad' }, photoField(u.id, u.name)), datasheet(u),
     ...[links(`${u.support ? 'SUPPORT' : 'LEADER'}: CAN BE ATTACHED TO`, leads), links('CAN BE LED BY', ledBy)].filter(Boolean),
     h('div', { class: 'pad' }, h('a', { class: 'btn ghost', href: u.link, target: '_blank', rel: 'noopener' }, 'Open on Wahapedia ↗')));
 }
@@ -178,7 +179,7 @@ async function armyEditor(id) {
         const data = f.units.find(x => x.id === u.unitId);
         return h('button', { class: 'list-item' + (child ? ' child' : ''), onclick: () => editUnit(i) },
           child ? h('span', { class: 'attach-ico' }, '↳') : null,
-          h('div', { class: 'li-badge' + (child ? ' lead' : '') }, initials(u.name)),
+          h('div', { class: 'li-badge' + (child ? ' lead' : '') }, avatar(u.name, getPhoto(u.unitId))),
           h('div', { class: 'li-main' }, h('b', {}, u.nick || u.name),
             h('small', {}, child ? `${data?.support ? 'Support' : 'Leader'} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}` : `${u.size} model${u.size > 1 ? 's' : ''} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}`)), h('span', { class: 'chev' }, '›'));
       };
@@ -233,7 +234,7 @@ async function armyEditor(id) {
             army.units.push({ uid: uid(), unitId: u.id, name: u.name, size, points: opt.cost, costIdx: 0, wargear: defaultWargear(u, size) });
             save(); s.close(); toast(u.name + ' added'); armyEditor(id);
           },
-        }, h('div', { class: 'li-badge' }, initials(u.name)), h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, u.costs.map(c => `${c.desc}: ${c.cost}`).join(' · '))), h('span', { class: 'chev' }, '+')));
+        }, h('div', { class: 'li-badge' }, avatar(u.name, getPhoto(u.id))), h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, u.costs.map(c => `${c.desc}: ${c.cost}`).join(' · '))), h('span', { class: 'chev' }, '+')));
       }
     };
     s.body.append(h('div', { class: 'tools' }, h('input', { class: 'input', placeholder: 'Search units…', oninput: e => { q = e.target.value.toLowerCase(); draw(); } }),
@@ -252,6 +253,7 @@ async function armyEditor(id) {
     const draw = () => {
       clear(body);
       body.append(
+        photoField(u.id, u.name),
         h('div', { class: 'field' }, h('label', {}, 'Unit size / points'),
           h('select', {
             class: 'input', onchange: e => {

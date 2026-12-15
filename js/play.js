@@ -4,6 +4,7 @@ import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
 import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath } from './rules.js';
 import { attackWizard } from './attack.js';
+import { getPhoto, avatar } from './photos.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
 const MOVES = [['stationary', 'Stationary'], ['moved', 'Moved'], ['advanced', 'Advanced'], ['fellback', 'Fell back'], ['charged', 'Charged']];
@@ -84,7 +85,7 @@ function playUnits(army, f, dets) {
   const member = (au, role) => {
     const data = f.units.find(u => u.id === au.unitId);
     const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
-    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
+    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, photo: getPhoto(data.id), role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
   };
   const uids = new Set(army.units.map(u => u.uid));
   const out = [];
@@ -200,7 +201,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const mem = membersOf(u);
     const leaders = mem.slice(1);
     return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
-      h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, initials(u.data.name)),
+      h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, mem[0].photo)),
       h('div', { class: 'tile-name' }, mem[0].name),
       leaders.length ? h('div', { class: 'tile-lead' }, '★ ' + leaders.map(l => l.name).join(', ')) : null,
       h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
@@ -407,7 +408,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
       return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ...extra }); } },
-        h('div', { class: 'li-badge theirs' }, initials(t.data.name)),
+        h('div', { class: 'li-badge theirs' }, avatar(t.data.name, membersOf(t)[0].photo)),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
           hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
