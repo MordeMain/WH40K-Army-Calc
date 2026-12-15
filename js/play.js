@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf } from './rules.js';
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath } from './rules.js';
 import { attackWizard } from './attack.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
@@ -130,6 +130,36 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const unitState = (r, uid) => units[r]?.[uid];
   const putUnit = (r, uid, s) => ({ [`units/${r}/${uid}`]: JSON.stringify(s) });
   let openSheetRefresh = null;
+
+  // Units currently on the table: attached units whose leaders split off (19.01.01) become
+  // a bodyguard-only unit plus one unit per leader.
+  function unitList(r) {
+    const splits = st?.players?.[r]?.splits || {};
+    return (armies[r]?.units || []).flatMap(pu => {
+      if (!splits[pu.uid]) return [pu];
+      const [bg, ...rest] = membersOf(pu);
+      return [{ ...pu, name: bg.name, members: [bg] },
+        ...rest.map(x => ({ uid: x.uid, name: x.name, size: x.size, wargear: x.wargear, enhancement: x.enhancement, data: x.data, members: [{ ...x, role: 'bodyguard' }] }))];
+    });
+  }
+  /** Room updates for a new unit state, splitting off leaders if its bodyguard was just destroyed. */
+  function stateUpdates(r, pu, ns) {
+    const upd = putUnit(r, pu.uid, ns);
+    if (st?.players?.[r]?.splits?.[pu.uid] || !splitsOnBodyguardDeath(pu)) return upd;
+    const mem = membersOf(pu);
+    const alive = i => ns.models.some(m => (m.m ?? 0) === i && m.w > 0);
+    const bodyIdx = mem.map((x, i) => (x.role === 'bodyguard' ? i : -1)).filter(i => i >= 0);
+    if (bodyIdx.some(alive) || !mem.some((x, i) => x.role !== 'bodyguard' && alive(i))) return upd;
+    const keys = (list, i) => (list || []).filter(k => k.startsWith(i + ':')).map(k => '0:' + k.slice(k.indexOf(':') + 1));
+    const part = i => ({ ...ns, models: ns.models.filter(m => (m.m ?? 0) === i).map(m => ({ ...m, m: 0, char: false })),
+      fired: keys(ns.fired, i), struck: keys(ns.struck, i), oneShot: keys(ns.oneShot, i) });
+    Object.assign(upd, putUnit(r, pu.uid, part(0)), { [`players/${r}/splits/${pu.uid}`]: true });
+    const names = [];
+    mem.forEach((x, i) => { if (i > 0) { Object.assign(upd, putUnit(r, x.uid, part(i))); names.push(x.name); } });
+    Object.assign(upd, log(`${mem[0].name} destroyed — ${names.join(' and ')} become separate units.`));
+    setTimeout(() => toast(`${mem[0].name} destroyed: ${names.join(', ')} split off`, 3000), 50);
+    return upd;
+  }
   const refreshOpenSheet = () => openSheetRefresh && openSheetRefresh();
 
   function leave() {
@@ -184,7 +214,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     clear(app).append(h('div', { class: 'game' },
       h('section', { class: 'half mine' },
         h('div', { class: 'half-head' }, h('b', {}, (st.players[me]?.name || 'You') + ' · ' + (myA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(me) + ' CP')),
-        h('div', { class: 'tiles' }, (myA?.units || []).map(u => unitTile(me, u)))),
+        h('div', { class: 'tiles' }, unitList(me).map(u => unitTile(me, u)))),
       h('div', { class: 'midbar' },
         h('div', { class: 'phases' }, PHASES.map(([k, l]) => h('button', {
           class: 'ph' + (t.phase === k ? ' on' : ''), disabled: !myTurn() ? true : null,
@@ -197,7 +227,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         myTurn() ? h('button', { class: 'menu-link', onclick: gameMenu }, 'Game menu · log · CP') : null),
       h('section', { class: 'half theirs' },
         h('div', { class: 'half-head' }, h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(opp) + ' CP')),
-        h('div', { class: 'tiles' }, (opA?.units || []).map(u => unitTile(opp, u))))));
+        h('div', { class: 'tiles' }, unitList(opp).map(u => unitTile(opp, u))))));
   }
 
   async function endTurn() {
@@ -270,7 +300,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const card = (m, i) => h('div', { class: 'model' + (m.w <= 0 ? ' dead' : '') + (m.char ? ' char' : '') },
       h('div', { class: 'm-name' }, m.name), h('div', { class: 'm-w' }, `${Math.max(0, m.w)}/${m.W}W`),
       editable ? h('div', { class: 'm-btns' },
-        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.max(0, ns.models[i].w - 1); room.update(putUnit(r, u.uid, ns)); } }, '−'),
+        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.max(0, ns.models[i].w - 1); room.update(stateUpdates(r, u, ns)); } }, '−'),
         h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.min(ns.models[i].W, ns.models[i].w + 1); room.update(putUnit(r, u.uid, ns)); } }, '+')) : null);
     if (mem.length === 1) return h('div', { class: 'models' }, s.models.map(card));
     return h('div', {}, mem.map((x, mi) => [
@@ -367,7 +397,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   function targetPicker(unit, w, p, extra) {
     const s = sheet('Select target');
-    const list = (armies[opp]?.units || []);
+    const list = unitList(opp);
     s.body.append(h('div', { class: 'list' }, list.map(t => {
       const ts = unitState(opp, t.uid);
       const alive = ts.models.filter(m => m.w > 0).length;
@@ -395,7 +425,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const ts = unitState(opp, target.uid);
     await room.update({
       ...putUnit(me, unit.uid, na),
-      ...putUnit(opp, target.uid, { ...ts, models: newTargetModels }),
+      ...stateUpdates(opp, target, { ...ts, models: newTargetModels }),
       ...log(`${unit.name} → ${target.name} with ${weapon.name}${weapon.profiles.length > 1 ? ' (' + profile.name + ')' : ''}: ${summary}`),
     });
   }

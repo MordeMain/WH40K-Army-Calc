@@ -164,6 +164,29 @@ export function unitDefence(pu, state, { precision = false } = {}) {
   };
 }
 
+const plain = h => (h || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+const unitText = d => plain(`${d.leaderHead} ${d.leaderFooter} ${d.abilities.map(a => a.desc).join(' ')}`);
+
+/** Leader may join a bodyguard that already has a leader ("…even if one X has already been attached to it"). */
+export const canBeSecondLeader = d => /even if .{0,160}already been attached/i.test(plain(`${d.leaderHead} ${d.leaderFooter}`));
+/** Bodyguard that may take two leaders (e.g. Kroot Carnivores at Starting Strength 20). */
+export function takesTwoLeaders(d, size) {
+  const m = /if this unit has a starting strength of (\d+), you can attach up to two leader/i.exec(unitText(d));
+  if (m) return size >= +m[1];
+  return /you can attach up to two leader units/i.test(unitText(d));
+}
+/**
+ * Core rules 19.01.01: an attached unit normally stays one unit when its bodyguard is destroyed.
+ * Only when a rule says so ("…the Leader units attached to it become separate units, with their
+ * original Starting Strengths") do the leaders split off. Those rules apply when two leaders were
+ * attached under them ("If you do…").
+ */
+export function splitsOnBodyguardDeath(pu) {
+  const mem = membersOf(pu);
+  if (mem.filter(x => x.role !== 'bodyguard').length < 2) return false;
+  return mem.some(x => /become separate units/i.test(unitText(x.data)));
+}
+
 /** Wound tracking for every model of a play unit; leader/support models are marked as CHARACTER groups. */
 export function buildUnitModels(pu) {
   return membersOf(pu).flatMap((x, i) => buildModels(x.data, x.size).map(md => ({ ...md, m: i, char: x.role !== 'bodyguard' })));
@@ -179,7 +202,7 @@ export function buildModels(unit, size) {
   const statFor = name => (unit.models.find(m => lc(m.name) === lc(name))
     || unit.models.find(m => lc(name).includes(lc(m.name)))
     || unit.models.find(m => lc(m.name).includes(lc(name)))
-    || unit.models[0] || { W: 1, name });
+    || { ...(unit.models[0] || { W: 1 }), name });
   const out = [];
   if (!comp.length) {
     for (let i = 0; i < (size || 1); i++) out.push({ name: unit.models[0]?.name || unit.name, W: pn(unit.models[0]?.W) || 1 });
@@ -191,7 +214,8 @@ export function buildModels(unit, size) {
     }
     comp.forEach((c, i) => {
       const st = statFor(c.name);
-      for (let k = 0; k < counts[i]; k++) out.push({ name: st.name || c.name, W: pn(st.W) || 1 });
+      const exact = unit.models.some(m => lc(m.name) === lc(c.name));
+      for (let k = 0; k < counts[i]; k++) out.push({ name: exact ? st.name : c.name.replace(/s$/, ""), W: pn(st.W) || 1 });
     });
   }
   return out.map(m => ({ ...m, w: m.W }));
@@ -230,10 +254,10 @@ export function defaultWargear(unit, size) {
     }
     const items = rest.replace(/<[^>]*>/g, ' ').split(/;|\.\s|\.$/);
     for (const it of items) {
-      const im = /^\s*(\d+)\s+(.+?)\s*$/.exec(it);
+      const im = /^\s*(?:(\d+)\s+)?(.+?)\s*$/.exec(it); // count is sometimes omitted ("bolt pistol; boltgun")
       if (!im) continue;
       const w = byName.get(im[2].toLowerCase());
-      if (w) res[w] = (res[w] || 0) + n * +im[1];
+      if (w) res[w] = (res[w] || 0) + n * +(im[1] || 1);
     }
   }
   if (!Object.keys(res).length) for (const w of unit.weapons) res[w.name] = 1;

@@ -3,12 +3,12 @@ const cache = new Map();
 let indexPromise = null;
 
 export function loadIndex() {
-  if (!indexPromise) indexPromise = fetch('data/index.json').then(r => r.json());
+  if (!indexPromise) indexPromise = fetch('data/index.json', { cache: 'no-cache' }).then(r => r.json());
   return indexPromise;
 }
 
 export function loadFaction(id) {
-  if (!cache.has(id)) cache.set(id, fetch(`data/f/${id}.json`).then(r => {
+  if (!cache.has(id)) cache.set(id, fetch(`data/f/${id}.json`, { cache: 'no-cache' }).then(r => {
     if (!r.ok) throw new Error('Faction data missing: ' + id);
     return r.json();
   }));

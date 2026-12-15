@@ -1,7 +1,7 @@
 import { h, clear, sheet, toast, confirmBox, promptBox, datasheet, stratCard, stepper, initials } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
-import { sizeOptions, defaultSize, defaultWargear } from './rules.js';
+import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders } from './rules.js';
 import { playScreen } from './play.js';
 
 const app = document.getElementById('app');
@@ -280,7 +280,16 @@ async function armyEditor(id) {
     function attachField() {
       const label = u.support ? 'Support' : 'Leader';
       if (u.leads.length) {
-        const slotTaken = target => army.units.some(x => x !== au && x.attachedTo === target.uid && !!f.units.find(d => d.id === x.unitId)?.support === !!u.support);
+        const dataOf = x => f.units.find(d => d.id === x.unitId);
+        // One leader and one support per bodyguard (24.22/24.34), unless a datasheet rule allows a second leader.
+        const slotTaken = target => {
+          const same = army.units.filter(x => x !== au && x.attachedTo === target.uid && !!dataOf(x)?.support === !!u.support);
+          if (!same.length) return false;
+          if (u.support || same.length >= 2) return true;
+          if (same.some(x => x.unitId === au.unitId)) return true; // no duplicate leaders
+          const tData = dataOf(target);
+          return !(canBeSecondLeader(u) || same.some(x => dataOf(x) && canBeSecondLeader(dataOf(x))) || (tData && takesTwoLeaders(tData, target.size)));
+        };
         const targets = army.units.filter(x => x !== au && u.leads.includes(x.unitId));
         return h('div', { class: 'field' }, h('label', {}, `${label}: attach to a bodyguard unit`),
           targets.length ? h('select', {

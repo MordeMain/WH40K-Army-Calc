@@ -83,7 +83,8 @@ function buildUnit(d) {
   const weapons = [];
   for (const w of (dsGear.get(d.id) || []).sort((a, b) => a.line - b.line)) {
     const full = text(w.name);
-    const [base, prof] = full.includes(' - ') ? [full.split(' - ')[0], full.split(' - ').slice(1).join(' - ')] : [full, ''];
+    const parts = full.split(/\s[-–—]\s/);
+    const [base, prof] = parts.length > 1 ? [parts[0], parts.slice(1).join(' - ')] : [full, ''];
     const profile = {
       name: prof || full, range: w.range === 'Melee' ? 'Melee' : num(w.range), type: w.type,
       A: num(w.A), BS: w.BS_WS === '-' || w.BS_WS === '' ? null : num(w.BS_WS), S: num(w.S), AP: num(w.AP), D: num(w.D),
