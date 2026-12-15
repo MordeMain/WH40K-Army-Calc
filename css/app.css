@@ -296,3 +296,15 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
   body { display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at 30% 20%, #2c4448, #0e1719); }
   #app { width: 390px; height: 844px; max-height: 96vh; min-height: 0; border-radius: 44px; border: 10px solid #0a0f10; box-shadow: 0 30px 80px rgba(0,0,0,.6); margin: 0; }
 }
+
+/* ---------- attached units ---------- */
+.attached-group { border-left: 4px solid var(--gold); background: var(--card); }
+.list-item.child { padding-left: 10px; background: #fbf8ef; }
+.attach-ico { color: var(--gold); font-weight: 900; font-size: 18px; }
+.li-badge.lead { background: var(--gold); width: 34px; height: 34px; font-size: 12px; }
+.tile.attached .tile-badge { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--gold); }
+.tile-lead { font-size: 9px; font-weight: 800; color: #8a6410; text-align: center; line-height: 1.1; }
+.member-title { font-size: 11px; font-weight: 800; color: #8a6410; letter-spacing: .06em; margin: 10px 0 4px; text-transform: uppercase; }
+.model.char { border-color: var(--gold); background: #fffaf0; }
+.abox .by { font-weight: 600; color: #8a6410; font-size: 12px; }
+.atk-k.gold-k { background: var(--gold); color: #1b1b1b; }

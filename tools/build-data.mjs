@@ -112,7 +112,7 @@ function buildUnit(d) {
   }).filter(a => a.name);
   const kws = dsKw.get(d.id) || [];
   return {
-    id: d.id, name: text(d.name), role: d.role || 'Other', legends: /legends/i.test(src?.name || ''),
+    id: d.id, name: text(d.name), role: d.role || 'Other', support: d.is_support === 'true', legends: /legends/i.test(src?.name || ''),
     source: src?.name || '', loadout: clean(d.loadout), transport: clean(d.transport),
     leaderHead: clean(d.leader_head), leaderFooter: clean(d.leader_footer),
     damaged: d.damaged_w ? { w: d.damaged_w, desc: clean(d.damaged_description) } : null,

@@ -105,7 +105,13 @@ async function libraryUnit(fid, id) {
   const u = f.units.find(x => x.id === id);
   const main = shell(u?.name || 'Unit', { back: '#/library/' + fid });
   if (!u) return main.append(h('p', { class: 'pad' }, 'Unit not found.'));
-  main.append(datasheet(u), h('div', { class: 'pad' }, h('a', { class: 'btn ghost', href: u.link, target: '_blank', rel: 'noopener' }, 'Open on Wahapedia ↗')));
+  const leads = u.leads.map(lid => f.units.find(x => x.id === lid)).filter(Boolean);
+  const ledBy = f.units.filter(x => x.leads.includes(u.id));
+  const links = (label, list) => list.length ? h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, label),
+    h('div', { class: 'chips' }, list.sort((a, b) => a.name.localeCompare(b.name)).map(x => h('a', { class: 'chip', href: `#/library/${fid}/u/${x.id}` }, x.name)))) : null;
+  main.append(datasheet(u),
+    ...[links(`${u.support ? 'SUPPORT' : 'LEADER'}: CAN BE ATTACHED TO`, leads), links('CAN BE LED BY', ledBy)].filter(Boolean),
+    h('div', { class: 'pad' }, h('a', { class: 'btn ghost', href: u.link, target: '_blank', rel: 'noopener' }, 'Open on Wahapedia ↗')));
 }
 
 // ---------------- ARMIES ----------------
@@ -164,12 +170,27 @@ async function armyEditor(id) {
     h('div', { class: 'pad-x' }, dets.length ? dets.map(d => h('details', { class: 'det' }, h('summary', {}, h('b', {}, d.name), h('small', {}, [d.dp ? d.dp + ' DP' : '', d.disposition].filter(Boolean).join(' · '))),
       d.rules.map(r => h('div', { class: 'ab' }, h('b', {}, r.name + ': '), h('span', { html: r.desc }))))) : h('p', { class: 'muted' }, 'No detachment selected.')),
     h('div', { class: 'sec-title' }, 'UNITS', h('button', { class: 'btn small', onclick: addUnit }, '+ Add unit')),
-    h('div', { class: 'list' }, army.units.map((u, i) => {
-      const enh = u.enhancementName ? ` · ★ ${u.enhancementName}` : '';
-      return h('button', { class: 'list-item', onclick: () => editUnit(i) },
-        h('div', { class: 'li-badge' }, initials(u.name)),
-        h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, `${u.size} model${u.size > 1 ? 's' : ''} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}`)), h('span', { class: 'chev' }, '›'));
-    })),
+    h('div', { class: 'list' }, (() => {
+      const byUid = new Map(army.units.map(u => [u.uid, u]));
+      const row = (u, child) => {
+        const i = army.units.indexOf(u);
+        const enh = u.enhancementName ? ` · ★ ${u.enhancementName}` : '';
+        const data = f.units.find(x => x.id === u.unitId);
+        return h('button', { class: 'list-item' + (child ? ' child' : ''), onclick: () => editUnit(i) },
+          child ? h('span', { class: 'attach-ico' }, '↳') : null,
+          h('div', { class: 'li-badge' + (child ? ' lead' : '') }, initials(u.name)),
+          h('div', { class: 'li-main' }, h('b', {}, u.nick || u.name),
+            h('small', {}, child ? `${data?.support ? 'Support' : 'Leader'} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}` : `${u.size} model${u.size > 1 ? 's' : ''} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}`)), h('span', { class: 'chev' }, '›'));
+      };
+      const out = [];
+      for (const u of army.units) {
+        if (u.attachedTo && byUid.has(u.attachedTo)) continue;
+        const kids = army.units.filter(x => x.attachedTo === u.uid);
+        if (kids.length) out.push(h('div', { class: 'attached-group' }, row(u), kids.map(k => row(k, true))));
+        else out.push(row(u));
+      }
+      return out;
+    })()),
     h('div', { class: 'sec-title' }, 'STRATAGEMS'),
     h('div', { class: 'pad-x' }, h('p', { class: 'muted' }, 'Core stratagems plus those from your detachments are available in Play.'),
       h('button', { class: 'btn ghost', onclick: showStrats }, 'View available stratagems')));
@@ -246,13 +267,36 @@ async function armyEditor(id) {
           u.options.length ? h('details', { class: 'hint' }, h('summary', {}, 'Wargear options'), u.options.map(o => h('div', { html: '• ' + o }))) : null,
           u.weapons.map(w => h('div', { class: 'gear-row' }, h('div', { class: 'gear-name' }, w.name, h('small', {}, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`)),
             stepper(au.wargear?.[w.name] || 0, { min: 0, max: 40, onChange: v => { au.wargear = { ...au.wargear, [w.name]: v }; save(); } })))),
+        attachField(),
         enhancementField(),
         h('div', { class: 'field' }, h('label', {}, 'Nickname (optional)'), h('input', { class: 'input', value: au.nick || '', placeholder: 'e.g. Squad Ardent', onchange: e => { au.nick = e.target.value.trim(); save(); } })),
         h('div', { class: 'row gap' },
-          h('button', { class: 'btn ghost grow', onclick: () => { const c = structuredClone(au); c.uid = uid(); army.units.splice(i + 1, 0, c); save(); s.close(); } }, 'Duplicate'),
-          h('button', { class: 'btn danger grow', onclick: () => { army.units.splice(i, 1); save(); s.close(); } }, 'Remove')),
+          h('button', { class: 'btn ghost grow', onclick: () => { const c = structuredClone(au); c.uid = uid(); delete c.attachedTo; army.units.splice(i + 1, 0, c); save(); s.close(); } }, 'Duplicate'),
+          h('button', { class: 'btn danger grow', onclick: () => { army.units.splice(i, 1); for (const x of army.units) if (x.attachedTo === au.uid) delete x.attachedTo; save(); s.close(); } }, 'Remove')),
         h('div', { class: 'ds-sec' }, 'DATASHEET'), datasheet(u, { counts: au.wargear }));
     };
+    // Leader / Support (core rules 24.22 / 24.34): attach to one bodyguard unit listed on the datasheet;
+    // each bodyguard can have one leader unit and one support unit.
+    function attachField() {
+      const label = u.support ? 'Support' : 'Leader';
+      if (u.leads.length) {
+        const slotTaken = target => army.units.some(x => x !== au && x.attachedTo === target.uid && !!f.units.find(d => d.id === x.unitId)?.support === !!u.support);
+        const targets = army.units.filter(x => x !== au && u.leads.includes(x.unitId));
+        return h('div', { class: 'field' }, h('label', {}, `${label}: attach to a bodyguard unit`),
+          targets.length ? h('select', {
+            class: 'input', onchange: e => { if (e.target.value) au.attachedTo = e.target.value; else delete au.attachedTo; save(); draw(); },
+          }, h('option', { value: '' }, 'Not attached (separate unit)'), targets.map(t => {
+            const taken = slotTaken(t);
+            return h('option', { value: t.uid, selected: au.attachedTo === t.uid, disabled: taken && au.attachedTo !== t.uid ? true : null }, `${t.nick || t.name} (${t.size})${taken && au.attachedTo !== t.uid ? ` — already has a ${label.toLowerCase()}` : ''}`);
+          })) : h('div', { class: 'hint' }, 'Add one of these units to attach this ' + label.toLowerCase() + ':'),
+          h('details', { class: 'hint' }, h('summary', {}, 'Can lead'), u.leads.map(lid => f.units.find(x => x.id === lid)?.name).filter(Boolean).sort().join(', ')));
+      }
+      const led = army.units.filter(x => x.attachedTo === au.uid);
+      if (!led.length) return '';
+      return h('div', { class: 'field' }, h('label', {}, 'Attached'),
+        led.map(x => h('div', { class: 'gear-row' }, h('div', { class: 'gear-name' }, (x.nick || x.name), h('small', {}, f.units.find(d => d.id === x.unitId)?.support ? ' support' : ' leader')),
+          h('button', { class: 'btn small ghost', onclick: () => { delete x.attachedTo; save(); draw(); } }, 'Detach'))));
+    }
     function enhancementField() {
       const isChar = u.keywords.some(k => /character/i.test(k));
       const pool = dets.flatMap(d => d.enhancements.map(e => ({ ...e, det: d.name })))

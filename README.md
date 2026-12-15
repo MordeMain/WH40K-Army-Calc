@@ -44,4 +44,4 @@ This writes `data/index.json` and `data/f/<faction>.json`. Commit the changes.
 
 - Hit and wound roll modifiers are capped at +1/−1.
 - The defender chooses which models die; damage is applied to an already-wounded model first, then the last model in the unit. Adjust models by hand in the unit sheet if needed.
-- Leaders attaching to bodyguard units isn't modelled yet; play them as separate units or adjust wounds by hand.
+- Leaders and support units (e.g. Captain + Lieutenant) can be attached to a bodyguard unit in the army editor. In Play they act as one unit: Toughness from the bodyguard, keywords from every part, bodyguard models take attacks before the characters (unless the attacker uses [PRECISION]), and each part keeps its own weapons and saves.

@@ -1,26 +1,29 @@
 // Step-by-step attack sequence with physical dice: tap a face to add a die, hold to remove one.
 import { h, clear, sheet, dicePad, stepper, toast } from './ui.js';
-import { planAttack, defence, allocate, parseDice, saveText, ABILITY_TEXT } from './rules.js';
+import { planAttack, unitDefence, allocate, parseDice, saveText, ABILITY_TEXT } from './rules.js';
 
 const d3 = f => Math.ceil(f / 2);
 
-export function attackWizard({ unit, weapon, profile, target, targetState, attackerState, dist, phase, apply }) {
-  const def = defence(target.data, targetState);
+export function attackWizard({ unit, weapon, profile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by }) {
   const melee = weapon.type === 'Melee';
   const opts = {
-    count: unit.wargear[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
-    phase, cover: false, hitMod: 0, woundMod: 0, targetVisible: true, attackerIsMV: defence(unit.data).isMV, critHit: 6,
+    count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
+    phase, cover: false, hitMod: 0, woundMod: 0, targetVisible: true, attackerIsMV: !!isMV, critHit: 6, precision: false,
   };
+  let def = unitDefence(target, targetState);
+  const alloc = packets => allocate(targetState.models, packets, { precision: opts.precision });
   const s = sheet(`${weapon.name}${weapon.profiles.length > 1 ? ' – ' + profile.name : ''}`, { full: true });
   const r = {}; // results so far
   let plan;
   const history = [];
 
   const header = () => {
+    def = unitDefence(target, targetState, { precision: opts.precision });
     plan = planAttack(profile, target, def, opts);
     return h('div', { class: 'atk-head' },
-      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k' }, 'YOU'), `${opts.count}× ${weapon.name} · ${melee ? 'Melee' : profile.range + '"'} A${profile.A} ${profile.BS ? profile.BS + '+' : ''} S${profile.S} AP${profile.AP} D${profile.D}`),
-      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k theirs' }, 'TARGET'), `${target.name} · ${def.modelsAlive} models · T${def.T} Sv${def.Sv}+${def.inv ? ' ' + def.inv + '++' : ''} W${def.W}${def.fnp ? ' FNP' + def.fnp + '+' : ''}`));
+      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k' }, 'YOU'), `${by ? by + ': ' : ''}${opts.count}× ${weapon.name} · ${melee ? 'Melee' : profile.range + '"'} A${profile.A} ${profile.BS ? profile.BS + '+' : ''} S${profile.S} AP${profile.AP} D${profile.D}`),
+      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k theirs' }, 'TARGET'), `${target.name} · ${def.modelsAlive} models · T${def.T} Sv${def.Sv}+${def.inv ? ' ' + def.inv + '++' : ''} W${def.W}${def.fnp ? ' FNP' + def.fnp + '+' : ''}`),
+      def.attached ? h('div', { class: 'atk-line' }, h('span', { class: 'atk-k gold-k' }, 'SAVES'), `Attacks go to: ${def.group}${def.otherGroup ? ` · then ${def.otherGroup.name} (Sv${def.otherGroup.Sv}+${def.otherGroup.inv ? ' ' + def.otherGroup.inv + '++' : ''})` : ''}`) : null);
   };
   const go = (fn) => { history.push(fn); fn(); };
   const back = () => { history.pop(); const f = history[history.length - 1]; f ? f() : s.close(); };
@@ -36,6 +39,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
 
   // ---------------- 0. setup ----------------
   function setup() {
+    def = unitDefence(target, targetState, { precision: opts.precision });
     plan = planAttack(profile, target, def, opts);
     const a = plan.attacks;
     const attacksTxt = a.fixed != null ? String(a.fixed) : [a.base.fixed != null ? a.base.fixed : a.base.text, a.bonus ? '+' + a.bonus : '', ...a.bonusDice.map(x => '+' + x)].filter(Boolean).join(' ');
@@ -43,6 +47,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
     frame('Attack setup',
       h('div', { class: 'field' }, h('label', {}, 'Weapons attacking (models with this weapon)'), stepper(opts.count, { min: 1, max: 60, onChange: v => { opts.count = v; setup(); } })),
       !melee ? h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: opts.cover, onchange: e => { opts.cover = e.target.checked; setup(); } }), h('span', {}, 'Target has the benefit of cover')) : null,
+      plan.precision && def.attached && (def.hasChar || opts.precision) ? h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: opts.precision, onchange: e => { opts.precision = e.target.checked; setup(); } }), h('span', {}, 'Precision: allocate attacks to the attached CHARACTER first')) : null,
       plan.ab.indirect ? h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: !opts.targetVisible, onchange: e => { opts.targetVisible = !e.target.checked; setup(); } }), h('span', {}, 'Target is not visible (indirect shooting)')) : null,
       h('div', { class: 'field' }, h('label', {}, 'Other hit modifiers (abilities, stratagems)'), seg([[-1, '−1'], [0, '0'], [1, '+1']], opts.hitMod, v => { opts.hitMod = v; setup(); })),
       h('div', { class: 'field' }, h('label', {}, 'Other wound modifiers'), seg([[-1, '−1'], [0, '0'], [1, '+1']], opts.woundMod, v => { opts.woundMod = v; setup(); })),
@@ -156,7 +161,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
     go(damageStep);
   }
   function toFnp() {
-    const dealt = allocate(targetState.models, [...r.packets, ...r.devPackets]).dealt;
+    const dealt = alloc([...r.packets, ...r.devPackets]).dealt;
     if (!def.fnp || !dealt) { r.fnpSaved = 0; return go(result); }
     go(fnpStep);
   }
@@ -203,6 +208,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
     frame('Opponent saves',
       h('div', { class: 'roll-call' }, h('span', {}, 'Opponent rolls '), h('span', { class: 'big-n' }, r.saves), h('span', {}, ' dice · save on '), h('span', { class: 'big-n' }, need + '+')),
       h('p', { class: 'muted' }, `${plan.usesInv ? `Invulnerable save ${def.inv}+ (better than armour ${def.Sv}+ with AP ${plan.AP}).` : `Armour ${def.Sv}+ with AP ${plan.AP}${def.inv ? `; invulnerable ${def.inv}+ is not better` : ''}.`} Tap the dice that FAILED.`),
+      def.otherGroup ? (() => { const o = def.otherGroup; const need = Math.min(o.Sv ? o.Sv - plan.AP : 7, o.inv || 7); return h('p', { class: 'banner' }, `Attached unit: these saves are for ${def.group}. If they are all destroyed, roll the remaining saves for ${o.name} on ${need > 6 ? 'no save' : need + '+'}${o.inv && o.inv <= (o.Sv - plan.AP) ? ' (invulnerable)' : ''}.`); })() : null,
       r.devWounds ? h('p', { class: 'banner' }, `${r.devWounds} Devastating Wound(s): ${r.devWounds} × D${profile.D} mortal wounds — no save.`) : null,
       pad.el, out,
       nav('Damage ›', () => { r.failed = pad.total(); toDamage(); }));
@@ -238,7 +244,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
   // ---------------- 6. feel no pain ----------------
   function fnpStep() {
     const all = [...r.packets, ...r.devPackets];
-    const dealt = allocate(targetState.models, all).dealt;
+    const dealt = alloc(all).dealt;
     const out = h('div', { class: 'tally' });
     const pad = dicePad({ selectable: f => f >= def.fnp, label: f => f >= def.fnp ? 'ignored' : 'lost', onChange: () => upd() });
     const upd = () => { out.textContent = `Wounds ignored: ${pad.total()} of ${dealt}`; };
@@ -255,7 +261,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
     const reduce = arr => arr.map(d => { const cut = Math.min(d, saved); saved -= cut; return d - cut; });
     const normal = reduce(r.packets || []);
     const dev = reduce(r.devPackets || []);
-    const res = allocate(targetState.models, [...normal, ...dev].filter(x => x > 0));
+    const res = alloc([...normal, ...dev].filter(x => x > 0));
     const aliveBefore = targetState.models.filter(m => m.w > 0).length;
     const aliveAfter = res.models.filter(m => m.w > 0).length;
     const summary = `${r.attacks} attacks, ${r.hits ?? r.attacks} hits, ${r.wounds + (r.lethalAuto || 0)} wounds${r.devWounds ? ` (${r.devWounds} devastating)` : ''}, ${r.failed} failed saves → ${res.dealt} damage, ${aliveBefore - aliveAfter} model(s) destroyed.`;
@@ -278,7 +284,7 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
       h('div', { class: 'row gap nav' }, h('button', { class: 'btn ghost', onclick: back }, '‹ Back'),
         h('button', {
           class: 'btn grow', onclick: async () => {
-            await apply({ unit, weapon, profile, target, newTargetModels: res.models, summary, oneShot: plan.oneShot });
+            await apply({ unit, weapon, profile, target, newTargetModels: res.models, summary, oneShot: plan.oneShot, key });
             s.close(); toast(aliveAfter ? `${res.dealt} damage applied` : `${target.name} destroyed!`);
           },
         }, 'Apply to game ✓')));

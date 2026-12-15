@@ -129,13 +129,57 @@ export function defence(unit, state) {
   };
 }
 
+/** Members of a play unit (bodyguard first, then leader/support). Works for old snapshots too. */
+export const membersOf = pu => pu.members || [{ uid: pu.uid, name: pu.name, role: 'bodyguard', size: pu.size, wargear: pu.wargear || {}, enhancement: pu.enhancement, data: pu.data }];
+
+/**
+ * Defensive profile of a (possibly attached) unit, per core rules 19.02/19.03:
+ * T from the bodyguard models while any remain, keywords from every component unit,
+ * save characteristics from the group the attacks are allocated to.
+ */
+export function unitDefence(pu, state, { precision = false } = {}) {
+  const mem = membersOf(pu);
+  const models = state?.models || [];
+  const aliveIn = i => models.filter(m => (m.m ?? 0) === i && m.w > 0).length;
+  const defs = mem.map(x => defence(x.data));
+  const bodyIdx = mem.map((x, i) => i).filter(i => mem[i].role === 'bodyguard');
+  const charIdx = mem.map((x, i) => i).filter(i => mem[i].role !== 'bodyguard');
+  const bodyAlive = bodyIdx.filter(i => aliveIn(i));
+  const charAlive = charIdx.filter(i => aliveIn(i));
+  const tFrom = bodyAlive.length ? bodyAlive : (charAlive.length ? charAlive : [0]);
+  const groupIdx = precision && charAlive.length ? charAlive[0] : (bodyAlive[0] ?? charAlive[0] ?? 0);
+  const g = defs[groupIdx];
+  const other = groupIdx === (bodyAlive[0] ?? -1) ? charAlive[0] : (bodyAlive[0] ?? null);
+  return {
+    ...g,
+    T: Math.max(...tFrom.map(i => defs[i].T)),
+    kws: [...new Set(defs.flatMap(d => d.kws))],
+    stealth: defs.every(d => d.stealth),
+    modelsAlive: state ? models.filter(m => m.w > 0).length : 1,
+    isMV: defs.some(d => d.isMV),
+    group: mem[groupIdx].name,
+    attached: mem.length > 1,
+    hasChar: charAlive.length > 0,
+    otherGroup: other != null && other !== groupIdx ? { name: mem[other].name, ...defs[other] } : null,
+  };
+}
+
+/** Wound tracking for every model of a play unit; leader/support models are marked as CHARACTER groups. */
+export function buildUnitModels(pu) {
+  return membersOf(pu).flatMap((x, i) => buildModels(x.data, x.size).map(md => ({ ...md, m: i, char: x.role !== 'bodyguard' })));
+}
+
 /** Build per-model wound tracking from composition + chosen size. */
 export function buildModels(unit, size) {
   const comp = (unit.composition || []).map(line => {
     const m = /^(\d+)(?:-(\d+))?\s+(.+?)(?:\s+models?)?$/i.exec(line.trim());
     return m ? { min: +m[1], max: +(m[2] || m[1]), name: m[3] } : null;
   }).filter(Boolean);
-  const statFor = name => (unit.models.find(m => name.toLowerCase().includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(name.toLowerCase())) || unit.models[0] || { W: 1, name });
+  const lc = x => x.toLowerCase().replace(/s$/, '');
+  const statFor = name => (unit.models.find(m => lc(m.name) === lc(name))
+    || unit.models.find(m => lc(name).includes(lc(m.name)))
+    || unit.models.find(m => lc(m.name).includes(lc(name)))
+    || unit.models[0] || { W: 1, name });
   const out = [];
   if (!comp.length) {
     for (let i = 0; i < (size || 1); i++) out.push({ name: unit.models[0]?.name || unit.name, W: pn(unit.models[0]?.W) || 1 });
@@ -213,7 +257,7 @@ export function canUse(weapon, profile, ctx) {
   }
   if (!ctx.myTurn || ctx.phase !== 'shooting') return { ok: false, reason: 'Ranged weapons are used in your Shooting phase' };
   if (ctx.shot) return { ok: false, reason: 'This unit already shot this phase' };
-  if (ab.oneShot && ctx.oneShotUsed?.has(weapon.name)) return { ok: false, reason: 'One Shot weapon already used this battle' };
+  if (ab.oneShot && ctx.oneShotUsed?.has(ctx.weaponKey || weapon.name)) return { ok: false, reason: 'One Shot weapon already used this battle' };
   const advanced = ctx.move === 'advanced';
   if (ctx.engaged) {
     if (advanced) return { ok: false, reason: 'A unit that advanced cannot shoot while engaged' };
@@ -310,11 +354,19 @@ export function planAttack(profile, target, def, opts) {
 }
 
 /** Apply a list of damage packets to the target's model list. Returns {models, killed, lost} */
-export function allocate(models, packets) {
+export function allocate(models, packets, { precision = false } = {}) {
   const ms = models.map(m => ({ ...m }));
   let killed = 0, dealt = 0;
+  // Allocation order (05.03): non-CHARACTER groups before CHARACTER groups, wounded models first.
+  // [PRECISION] lets the attacker put a CHARACTER group first.
+  const pick = () => {
+    const alive = ms.filter(m => m.w > 0);
+    const groups = precision ? [alive.filter(m => m.char), alive.filter(m => !m.char)] : [alive.filter(m => !m.char), alive.filter(m => m.char)];
+    for (const g of groups) if (g.length) return g.find(m => m.w < m.W) || g[g.length - 1];
+    return null;
+  };
   for (const dmg of packets) {
-    let target = ms.find(m => m.w > 0 && m.w < m.W) || [...ms].reverse().find(m => m.w > 0);
+    const target = pick();
     if (!target) break;
     const d = Math.min(dmg, target.w);
     target.w -= d; dealt += d;

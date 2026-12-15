@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildModels, canUse, activeAbilities, defence, ABILITY_TEXT } from './rules.js';
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf } from './rules.js';
 import { attackWizard } from './attack.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
@@ -75,16 +75,32 @@ async function snapshot(army) {
     name: army.name, factionId: army.factionId, factionName: army.factionName,
     detachments: dets.map(d => ({ name: d.name, rules: d.rules })),
     strats: [...dets.flatMap(d => d.stratagems.map(s => ({ ...s, detachment: d.name }))), ...idx.coreStratagems],
-    units: army.units.map(au => {
-      const data = f.units.find(u => u.id === au.unitId);
-      const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
-      return { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
-    }).filter(u => u.data),
+    units: playUnits(army, f, dets),
   };
+}
+
+// Leaders/support units attached in the army list become one attached unit (core rules 19).
+function playUnits(army, f, dets) {
+  const member = (au, role) => {
+    const data = f.units.find(u => u.id === au.unitId);
+    const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
+    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
+  };
+  const uids = new Set(army.units.map(u => u.uid));
+  const out = [];
+  for (const au of army.units) {
+    if (au.attachedTo && uids.has(au.attachedTo)) continue;
+    const bg = member(au, 'bodyguard');
+    if (!bg) continue;
+    const kids = army.units.filter(x => x.attachedTo === au.uid).map(x => member(x, f.units.find(d => d.id === x.unitId)?.support ? 'support' : 'leader')).filter(Boolean);
+    const members = [bg, ...kids];
+    out.push({ uid: bg.uid, name: members.map(m => m.name).join(' + '), size: bg.size, wargear: bg.wargear, enhancement: bg.enhancement, data: bg.data, members });
+  }
+  return out;
 }
 function initUnits(snap) {
   const o = {};
-  for (const u of snap.units) o[u.uid] = JSON.stringify({ models: buildModels(u.data, u.size), move: 'stationary', engaged: false, fired: [], struck: [], oneShot: [] });
+  for (const u of snap.units) o[u.uid] = JSON.stringify({ models: buildUnitModels(u), move: 'stationary', engaged: false, fired: [], struck: [], oneShot: [] });
   return o;
 }
 
@@ -151,9 +167,12 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (s.fired?.length) flags.push(h('span', { class: 'flag' }, 'SHOT'));
     if (s.struck?.length) flags.push(h('span', { class: 'flag' }, 'FOUGHT'));
     if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
-    return h('button', { class: 'tile' + (dead ? ' dead' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
+    const mem = membersOf(u);
+    const leaders = mem.slice(1);
+    return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
       h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, initials(u.data.name)),
-      h('div', { class: 'tile-name' }, u.name),
+      h('div', { class: 'tile-name' }, mem[0].name),
+      leaders.length ? h('div', { class: 'tile-lead' }, '★ ' + leaders.map(l => l.name).join(', ')) : null,
       h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
       h('div', { class: 'wbar' }, h('span', { style: { width: (totalW ? (100 * leftW / totalW) : 0) + '%' } })),
       h('div', { class: 'flags' }, flags));
@@ -247,20 +266,24 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   // ---- unit sheets ----
   function modelTracker(r, u, editable) {
     const s = unitState(r, u.uid);
-    return h('div', { class: 'models' }, s.models.map((m, i) => h('div', { class: 'model' + (m.w <= 0 ? ' dead' : '') },
+    const mem = membersOf(u);
+    const card = (m, i) => h('div', { class: 'model' + (m.w <= 0 ? ' dead' : '') + (m.char ? ' char' : '') },
       h('div', { class: 'm-name' }, m.name), h('div', { class: 'm-w' }, `${Math.max(0, m.w)}/${m.W}W`),
       editable ? h('div', { class: 'm-btns' },
         h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.max(0, ns.models[i].w - 1); room.update(putUnit(r, u.uid, ns)); } }, '−'),
-        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.min(ns.models[i].W, ns.models[i].w + 1); room.update(putUnit(r, u.uid, ns)); } }, '+')) : null)));
+        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.min(ns.models[i].W, ns.models[i].w + 1); room.update(putUnit(r, u.uid, ns)); } }, '+')) : null);
+    if (mem.length === 1) return h('div', { class: 'models' }, s.models.map(card));
+    return h('div', {}, mem.map((x, mi) => [
+      h('div', { class: 'member-title' }, `${x.name}${x.role !== 'bodyguard' ? ' · ' + x.role : ''}`),
+      h('div', { class: 'models' }, s.models.map((m, i) => ((m.m ?? 0) === mi ? card(m, i) : null)).filter(Boolean))]));
   }
 
   function enemyUnitSheet(u) {
     const s = sheet(u.name, { full: true, onClose: () => { openSheetRefresh = null; } });
     const draw = () => {
       clear(s.body).append(
-        h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true),
-          u.enhancement ? h('div', { class: 'ab' }, h('b', {}, '★ ' + u.enhancement.name + ': '), h('span', { html: u.enhancement.desc })) : null),
-        datasheet(u.data, { counts: u.wargear }));
+        h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true), enhancements(u)),
+        ...membersOf(u).map(x => datasheet(x.data, { counts: x.wargear })));
     };
     openSheetRefresh = draw;
     draw();
@@ -271,7 +294,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const draw = () => {
       const s = unitState(me, u.uid);
       if (!s) return;
-      const isMV = defence(u.data).isMV;
+      const mem = membersOf(u);
+      const isMV = mem.some(x => defence(x.data).isMV);
       const set = patch => room.update(putUnit(me, u.uid, { ...s, ...patch }));
       const ctxBase = { myTurn: myTurn(), phase: phase(), engaged: s.engaged, distance: s.engaged ? 1 : view.dist, move: s.move, unitIsMV: isMV, oneShotUsed: new Set(s.oneShot || []) };
       const distOut = h('b', {}, view.dist + '"');
@@ -280,23 +304,25 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('input', { type: 'range', min: 1, max: 72, value: view.dist, disabled: s.engaged ? true : null, oninput: e => { view.dist = +e.target.value; distOut.textContent = view.dist + '"'; }, onchange: () => draw() }),
         h('div', { class: 'chips tight' }, [3, 6, 9, 12, 18, 24, 36, 48].map(d => h('button', { class: 'chip' + (view.dist === d ? ' on' : ''), disabled: s.engaged ? true : null, onclick: () => { view.dist = d; draw(); } }, d + '"'))));
       const alive = s.models.filter(m => m.w > 0).length;
-      const weaponBoxes = (type) => u.data.weapons.filter(w => (type === 'Melee') === (w.type === 'Melee'))
-        .filter(w => (u.wargear[w.name] ?? 0) > 0)
+      const weaponBoxes = (type) => mem.flatMap((x, mi) => x.data.weapons.filter(w => (type === 'Melee') === (w.type === 'Melee'))
+        .filter(w => (x.wargear[w.name] ?? 0) > 0)
         .map(w => {
-          const count = u.wargear[w.name];
-          const used = (type === 'Melee' ? s.struck : s.fired)?.includes(w.name);
-          const results = w.profiles.map(p => canUse(w, p, { ...ctxBase, shot: used, fought: used }));
+          const count = x.wargear[w.name];
+          const key = `${mi}:${w.name}`;
+          const used = (type === 'Melee' ? s.struck : s.fired)?.includes(key);
+          const results = w.profiles.map(p => canUse(w, p, { ...ctxBase, shot: used, fought: used, weaponKey: key }));
           const ok = results.some(r => r.ok);
           const reason = used ? (type === 'Melee' ? 'Already fought with this weapon this turn' : 'Already fired this turn') : results.find(r => !r.ok)?.reason;
-          return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => pickProfile(u, w, results, ok ? null : reason) },
-            h('div', { class: 'abox-top' }, h('b', {}, w.name), h('span', { class: 'cnt' }, '×' + count)),
+          return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => pickProfile(u, w, results, ok ? null : reason, { key, count, isMV, by: mem.length > 1 ? x.name : '' }) },
+            h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count)),
             w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
             ok ? null : h('div', { class: 'why' }, reason));
-        });
-      const unitStrats = (armies[me].strats || []).filter(x => (u.data.stratagems || []).includes(x.id) || !x.detachmentId);
+        }));
+      const unitStrats = (armies[me].strats || []).filter(x => mem.some(m => (m.data.stratagems || []).includes(x.id)) || !x.detachmentId);
+      const leaderAbilities = mem.slice(1).map(x => [x, x.data.abilities.filter(a => a.type !== 'Core' && a.type !== 'Faction' && a.type !== 'Wargear')]);
       const nowStrats = unitStrats.filter(stratEligible);
       clear(sh.body).append(h('div', { class: 'pad' },
-        statBoxes(u.data.models[0] || {}),
+        mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
         h('div', { class: 'ds-sec' }, 'THIS TURN'),
         h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => set({ move: k }) }, l))),
         h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: s.engaged, onchange: e => set({ engaged: e.target.checked }) }), h('span', {}, 'Engaged (within engagement range of an enemy)')),
@@ -307,9 +333,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'ds-sec' }, `STRATAGEMS NOW (${nowStrats.length}) · ${cp(me)}CP`),
         h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (cp(me) < (+x.cp || 0) ? ' off' : ''), onclick: () => stratDetail(x, u) },
           h('div', { class: 'abox-top' }, h('b', {}, x.name), h('span', { class: 'cnt' }, x.cp + 'CP')), h('div', { class: 'abox-prof' }, x.phase)))),
+        leaderAbilities.some(([, a]) => a.length) ? [h('div', { class: 'ds-sec' }, 'LEADER / SUPPORT ABILITIES'),
+          leaderAbilities.map(([x, list]) => list.map(a => h('div', { class: 'ab' }, h('b', {}, `${a.name} (${x.name}): `), h('span', { html: a.desc }))))] : null,
         h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(me, u, true),
-        u.enhancement ? h('div', { class: 'ab' }, h('b', {}, '★ ' + u.enhancement.name + ': '), h('span', { html: u.enhancement.desc })) : null,
-        h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Full datasheet')), datasheet(u.data, { counts: u.wargear })),
+        enhancements(u),
+        mem.map(x => h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Datasheet: ' + x.name)), datasheet(x.data, { counts: x.wargear }))),
         h('button', { class: 'btn ghost', onclick: () => set({ fired: [], struck: [] }) }, 'Reset shot/fought for this unit')));
     };
     openSheetRefresh = draw;
@@ -320,8 +348,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { useStrat(y, unit.name); s2.close(); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : null })));
     }
 
-    function pickProfile(unit, w, results, reason) {
-      const go = p => targetPicker(unit, w, p);
+    function pickProfile(unit, w, results, reason, extra) {
+      const go = p => targetPicker(unit, w, p, extra);
       const choose = async () => {
         if (w.profiles.length === 1) return go(w.profiles[0]);
         const s2 = sheet('Choose profile: ' + w.name);
@@ -333,31 +361,37 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     }
   }
 
-  function targetPicker(unit, w, p) {
+  function enhancements(u) {
+    return membersOf(u).filter(x => x.enhancement).map(x => h('div', { class: 'ab' }, h('b', {}, `★ ${x.enhancement.name} (${x.name}): `), h('span', { html: x.enhancement.desc })));
+  }
+
+  function targetPicker(unit, w, p, extra) {
     const s = sheet('Select target');
     const list = (armies[opp]?.units || []);
     s.body.append(h('div', { class: 'list' }, list.map(t => {
       const ts = unitState(opp, t.uid);
       const alive = ts.models.filter(m => m.w > 0).length;
-      const d = defence(t.data, ts);
+      const d = unitDefence(t, ts);
       const ab = activeAbilities(p, d.kws);
       const hl = [];
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
-      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply }); } },
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ...extra }); } },
         h('div', { class: 'li-badge theirs' }, initials(t.data.name)),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
+          d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
           hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
     })));
   }
 
-  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot }) {
+  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key }) {
     const a = unitState(me, unit.uid);
     const melee = weapon.type === 'Melee';
     const na = { ...a };
-    if (melee) na.struck = [...new Set([...(a.struck || []), weapon.name])];
-    else na.fired = [...new Set([...(a.fired || []), weapon.name])];
-    if (oneShot) na.oneShot = [...new Set([...(a.oneShot || []), weapon.name])];
+    key = key || '0:' + weapon.name;
+    if (melee) na.struck = [...new Set([...(a.struck || []), key])];
+    else na.fired = [...new Set([...(a.fired || []), key])];
+    if (oneShot) na.oneShot = [...new Set([...(a.oneShot || []), key])];
     const ts = unitState(opp, target.uid);
     await room.update({
       ...putUnit(me, unit.uid, na),
