@@ -17,7 +17,7 @@ A phone web app for Warhammer 40,000 (11th edition) games: build armies, look up
 
 ## Online play setup (one time, free)
 
-Online play uses a free Firebase Realtime Database. Until it's set up, *Play* runs in a test mode that only works between two tabs of the same browser.
+Online play uses a free Firebase Realtime Database (already configured in [js/firebase-config.js](js/firebase-config.js)). These steps are only needed to move it to a different Firebase project.
 
 1. Go to https://console.firebase.google.com and create a project (Analytics can be off).
 2. **Build → Realtime Database → Create database** (any location, start in *locked mode*).
