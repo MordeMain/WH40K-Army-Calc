@@ -1,0 +1,371 @@
+import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, initials, statBoxes } from './ui.js';
+import { loadIndex, loadFaction } from './data.js';
+import { getArmies, getPrefs, setPrefs } from './store.js';
+import { openRoom, newCode, online } from './sync.js';
+import { buildModels, canUse, activeAbilities, defence, ABILITY_TEXT } from './rules.js';
+import { attackWizard } from './attack.js';
+
+const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
+const MOVES = [['stationary', 'Stationary'], ['moved', 'Moved'], ['advanced', 'Advanced'], ['fellback', 'Fell back'], ['charged', 'Charged']];
+const other = r => (r === 'host' ? 'guest' : 'host');
+const SESSION = 'wh40k.game';
+
+export async function playScreen({ shell, setCleanup }) {
+  const saved = JSON.parse(sessionStorage.getItem(SESSION) || 'null');
+  if (saved) return gameScreen(saved.code, saved.role, { shell, setCleanup });
+  const main = shell('Play', { back: '#/' });
+  const armies = getArmies();
+  if (!online) main.append(h('div', { class: 'banner' }, 'Online play is not set up yet (no Firebase config). Test mode: open the app in two tabs of this browser to play against yourself.'));
+  main.append(h('div', { class: 'sec-title' }, 'CHOOSE YOUR ARMY'));
+  if (!armies.length) return main.append(h('div', { class: 'empty' }, h('p', {}, 'Build an army first.'), h('a', { class: 'btn', href: '#/armies' }, 'Go to Armies')));
+  main.append(h('div', { class: 'list' }, armies.map(a => h('button', { class: 'list-item', onclick: () => chooseMode(a) },
+    h('div', { class: 'li-badge' }, initials(a.factionName)), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units`)), h('span', { class: 'chev' }, '›')))));
+
+  function chooseMode(army) {
+    if (!army.units.length) return toast('This army has no units');
+    const s = sheet(army.name);
+    const nameIn = h('input', { class: 'input', value: getPrefs().player || '', placeholder: 'Your name' });
+    const codeIn = h('input', { class: 'input code-in', maxlength: 4, placeholder: 'CODE', autocapitalize: 'characters' });
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'field' }, h('label', {}, 'Player name'), nameIn),
+      h('button', { class: 'btn big', onclick: async () => { setPrefs({ player: nameIn.value.trim() }); s.close(); await host(army, nameIn.value.trim() || 'Player 1'); } }, 'Create game'),
+      h('div', { class: 'or' }, 'or join your opponent'),
+      h('div', { class: 'row gap' }, codeIn, h('button', { class: 'btn', onclick: async () => { setPrefs({ player: nameIn.value.trim() }); const c = codeIn.value.trim().toUpperCase(); if (c.length !== 4) return toast('Enter the 4-letter code'); s.close(); await join(army, nameIn.value.trim() || 'Player 2', c); } }, 'Join'))));
+  }
+
+  async function host(army, name) {
+    const code = newCode();
+    const room = await openRoom(code);
+    const snap = await snapshot(army);
+    await room.set({
+      created: Date.now(), status: 'waiting',
+      players: { host: { name, army: JSON.stringify(snap), cp: 0 } },
+      turn: { active: 'host', round: 1, phase: 'command', first: 'host' },
+      units: { host: initUnits(snap) },
+    });
+    room.close();
+    sessionStorage.setItem(SESSION, JSON.stringify({ code, role: 'host' }));
+    gameScreen(code, 'host', { shell, setCleanup });
+  }
+
+  async function join(army, name, code) {
+    const room = await openRoom(code);
+    const st = await room.get();
+    if (!st) { room.close(); return toast('No game with code ' + code); }
+    if (st.players?.guest) { room.close(); return toast('That game already has two players'); }
+    const snap = await snapshot(army);
+    await room.update({
+      'players/guest': { name, army: JSON.stringify(snap), cp: 1 },
+      'players/host/cp': 1,
+      'units/guest': initUnits(snap),
+      status: 'playing',
+      ['log/' + Date.now()]: { t: Date.now(), text: `${name} joined. Battle round 1 — both players gain 1CP.` },
+    });
+    room.close();
+    sessionStorage.setItem(SESSION, JSON.stringify({ code, role: 'guest' }));
+    gameScreen(code, 'guest', { shell, setCleanup });
+  }
+}
+
+async function snapshot(army) {
+  const f = await loadFaction(army.factionId);
+  const idx = await loadIndex();
+  const dets = f.detachments.filter(d => army.detachmentIds.includes(d.id));
+  return {
+    name: army.name, factionId: army.factionId, factionName: army.factionName,
+    detachments: dets.map(d => ({ name: d.name, rules: d.rules })),
+    strats: [...dets.flatMap(d => d.stratagems.map(s => ({ ...s, detachment: d.name }))), ...idx.coreStratagems],
+    units: army.units.map(au => {
+      const data = f.units.find(u => u.id === au.unitId);
+      const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
+      return { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
+    }).filter(u => u.data),
+  };
+}
+function initUnits(snap) {
+  const o = {};
+  for (const u of snap.units) o[u.uid] = JSON.stringify({ models: buildModels(u.data, u.size), move: 'stationary', engaged: false, fired: [], struck: [], oneShot: [] });
+  return o;
+}
+
+// ======================================================================================
+async function gameScreen(code, role, { shell, setCleanup }) {
+  const room = await openRoom(code);
+  const root = document.getElementById('app');
+  const app = h('div', { class: 'screen' });
+  clear(root).append(app);
+  let st = null, armies = {}, units = {};
+  let view = { dist: 12 };
+
+  function parse() {
+    if (!st) return;
+    for (const r of ['host', 'guest']) {
+      const p = st.players?.[r];
+      if (p?.army && (!armies[r] || armies[r]._raw !== p.army)) { armies[r] = JSON.parse(p.army); armies[r]._raw = p.army; }
+      units[r] = {};
+      for (const [k, v] of Object.entries(st.units?.[r] || {})) units[r][k] = JSON.parse(v);
+    }
+  }
+  const me = role, opp = other(role);
+  const myTurn = () => st?.turn?.active === me;
+  const phase = () => st?.turn?.phase || 'command';
+  const cp = r => st?.players?.[r]?.cp ?? 0;
+  const log = text => ({ ['log/' + Date.now() + Math.floor(Math.random() * 1000)]: { t: Date.now(), by: me, text } });
+  const unitState = (r, uid) => units[r]?.[uid];
+  const putUnit = (r, uid, s) => ({ [`units/${r}/${uid}`]: JSON.stringify(s) });
+  let openSheetRefresh = null;
+  const refreshOpenSheet = () => openSheetRefresh && openSheetRefresh();
+
+  function leave() {
+    sessionStorage.removeItem(SESSION);
+    location.hash = '#/';
+  }
+
+  function render() {
+    if (!st) {
+      clear(app).append(h('div', { class: 'waiting' }, h('p', {}, 'This game no longer exists.'), h('button', { class: 'btn', onclick: leave }, 'Back home')));
+      return;
+    }
+    if (st.status === 'waiting') return renderWaiting();
+    renderGame();
+  }
+
+  function renderWaiting() {
+    clear(app).append(h('div', { class: 'waiting' },
+      h('div', { class: 'spinner' }),
+      h('div', { class: 'muted' }, 'Waiting for your opponent…'),
+      h('div', { class: 'big-code' }, code),
+      h('p', { class: 'muted' }, 'Tell your opponent to open Play, choose their army and join with this code.'),
+      !online ? h('p', { class: 'banner' }, 'Test mode: open this app in another tab and join with the code.') : null,
+      h('div', { class: 'muted' }, 'Your army: ' + (armies[me]?.name || '')),
+      h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Cancel this game?', 'Cancel game')) { await room.set(null); leave(); } } }, 'Cancel')));
+  }
+
+  function unitTile(r, u) {
+    const s = unitState(r, u.uid) || { models: [] };
+    const alive = s.models.filter(m => m.w > 0);
+    const totalW = s.models.reduce((a, m) => a + m.W, 0), leftW = s.models.reduce((a, m) => a + Math.max(0, m.w), 0);
+    const dead = !alive.length;
+    const flags = [];
+    if (s.engaged) flags.push(h('span', { class: 'flag eng' }, 'ENG'));
+    if (s.fired?.length) flags.push(h('span', { class: 'flag' }, 'SHOT'));
+    if (s.struck?.length) flags.push(h('span', { class: 'flag' }, 'FOUGHT'));
+    if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
+    return h('button', { class: 'tile' + (dead ? ' dead' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
+      h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, initials(u.data.name)),
+      h('div', { class: 'tile-name' }, u.name),
+      h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
+      h('div', { class: 'wbar' }, h('span', { style: { width: (totalW ? (100 * leftW / totalW) : 0) + '%' } })),
+      h('div', { class: 'flags' }, flags));
+  }
+
+  function renderGame() {
+    const myA = armies[me], opA = armies[opp];
+    const t = st.turn;
+    clear(app).append(h('div', { class: 'game' },
+      h('section', { class: 'half mine' },
+        h('div', { class: 'half-head' }, h('b', {}, (st.players[me]?.name || 'You') + ' · ' + (myA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(me) + ' CP')),
+        h('div', { class: 'tiles' }, (myA?.units || []).map(u => unitTile(me, u)))),
+      h('div', { class: 'midbar' },
+        h('div', { class: 'phases' }, PHASES.map(([k, l]) => h('button', {
+          class: 'ph' + (t.phase === k ? ' on' : ''), disabled: !myTurn() ? true : null,
+          onclick: () => room.update({ 'turn/phase': k }),
+        }, l))),
+        h('div', { class: 'mid-row' },
+          h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Stratagems', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
+          h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : 'OPPONENT\'S TURN')),
+          myTurn() ? h('button', { class: 'btn end-btn', onclick: endTurn }, 'END TURN') : h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')),
+        myTurn() ? h('button', { class: 'menu-link', onclick: gameMenu }, 'Game menu · log · CP') : null),
+      h('section', { class: 'half theirs' },
+        h('div', { class: 'half-head' }, h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(opp) + ' CP')),
+        h('div', { class: 'tiles' }, (opA?.units || []).map(u => unitTile(opp, u))))));
+  }
+
+  async function endTurn() {
+    if (!await confirmBox('End your turn? Your opponent\'s turn starts and both players gain 1CP (Gain Core CP).', 'End turn')) return;
+    const next = opp;
+    let round = st.turn.round;
+    if (next === (st.turn.first || 'host')) round++;
+    const upd = {
+      'turn/active': next, 'turn/phase': 'command', 'turn/round': round,
+      'players/host/cp': cp('host') + 1, 'players/guest/cp': cp('guest') + 1,
+      ...log(`${st.players[me].name} ended their turn. ${round !== st.turn.round ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — both players gain 1CP.`),
+    };
+    for (const r of ['host', 'guest']) for (const [uid, s] of Object.entries(units[r] || {})) {
+      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary' }));
+    }
+    await room.update(upd);
+    if (round > 5) toast('Battle round 5 is over — the battle ends!');
+  }
+
+  function gameMenu() {
+    const s = sheet('Game ' + code, { full: true });
+    const logs = Object.values(st.log || {}).sort((a, b) => b.t - a.t);
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'field' }, h('label', {}, 'Your CP (manual adjust)'), stepper(cp(me), { min: 0, max: 99, onChange: v => room.update({ [`players/${me}/cp`]: v }) })),
+      st.turn.round === 1 && st.turn.phase === 'command' ? h('button', {
+        class: 'btn ghost', onclick: async () => { s.close(); await room.update({ 'turn/active': opp, 'turn/first': opp, ...log(`${st.players[opp].name} takes the first turn.`) }); },
+      }, 'Opponent goes first (roll-off)') : null,
+      h('div', { class: 'ds-sec' }, 'BATTLE LOG'),
+      logs.length ? logs.map(l => h('div', { class: 'log' }, h('small', {}, new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), ' ', l.text)) : h('p', { class: 'muted' }, 'Nothing yet.'),
+      h('div', { class: 'ds-sec' }, 'YOUR DETACHMENT RULES'),
+      (armies[me]?.detachments || []).map(d => h('div', {}, h('b', {}, d.name), d.rules.map(r => h('div', { class: 'ab' }, h('b', {}, r.name + ': '), h('span', { html: r.desc }))))),
+      h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Leave this game? You can rejoin with the code ' + code + '.', 'Leave')) { s.close(); leave(); } } }, 'Leave game')));
+  }
+
+  // ---- stratagems ----
+  function stratEligible(s) {
+    const turnOk = /either/i.test(s.turn) || (/your turn/i.test(s.turn) && myTurn()) || (/opponent/i.test(s.turn) && !myTurn()) || !s.turn;
+    const ph = phase();
+    const phOk = !s.phase || /any phase/i.test(s.phase) || s.phase.toLowerCase().includes(ph === 'movement' ? 'movement' : ph);
+    return turnOk && phOk;
+  }
+  function useStrat(s, unitName) {
+    const cost = +s.cp || 0;
+    if (cp(me) < cost) return toast('Not enough CP');
+    room.update({ [`players/${me}/cp`]: cp(me) - cost, ...log(`${st.players[me].name} used ${s.name} (${cost}CP)${unitName ? ' on ' + unitName : ''}.`) });
+    toast(`${s.name} used: −${cost}CP`);
+  }
+  function stratSheet() {
+    const s = sheet(`Stratagems · ${cp(me)} CP`, { full: true });
+    let showAll = false;
+    const out = h('div', { class: 'pad' });
+    const draw = () => {
+      clear(out);
+      const list = (armies[me]?.strats || []);
+      const ok = list.filter(stratEligible), rest = list.filter(x => !stratEligible(x));
+      out.append(h('div', {}, h('p', { class: 'muted' }, `${myTurn() ? 'Your' : 'Opponent\'s'} turn · ${PHASES.find(p => p[0] === phase())?.[1]} phase`),
+        h('div', { class: 'ds-sec' }, `AVAILABLE NOW (${ok.length})`),
+        ok.map(x => stratCard(x, { onUse: x2 => { useStrat(x2); s.close(); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : null })),
+        h('button', { class: 'btn ghost', onclick: () => { showAll = !showAll; draw(); } }, showAll ? 'Hide other stratagems' : `Show other stratagems (${rest.length})`),
+        showAll ? rest.map(x => stratCard(x, { onUse: x2 => { useStrat(x2); s.close(); } })) : null));
+    };
+    draw();
+    s.body.append(out);
+  }
+
+  // ---- unit sheets ----
+  function modelTracker(r, u, editable) {
+    const s = unitState(r, u.uid);
+    return h('div', { class: 'models' }, s.models.map((m, i) => h('div', { class: 'model' + (m.w <= 0 ? ' dead' : '') },
+      h('div', { class: 'm-name' }, m.name), h('div', { class: 'm-w' }, `${Math.max(0, m.w)}/${m.W}W`),
+      editable ? h('div', { class: 'm-btns' },
+        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.max(0, ns.models[i].w - 1); room.update(putUnit(r, u.uid, ns)); } }, '−'),
+        h('button', { class: 'step-btn', onclick: () => { const ns = structuredClone(s); ns.models[i].w = Math.min(ns.models[i].W, ns.models[i].w + 1); room.update(putUnit(r, u.uid, ns)); } }, '+')) : null)));
+  }
+
+  function enemyUnitSheet(u) {
+    const s = sheet(u.name, { full: true, onClose: () => { openSheetRefresh = null; } });
+    const draw = () => {
+      clear(s.body).append(
+        h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true),
+          u.enhancement ? h('div', { class: 'ab' }, h('b', {}, '★ ' + u.enhancement.name + ': '), h('span', { html: u.enhancement.desc })) : null),
+        datasheet(u.data, { counts: u.wargear }));
+    };
+    openSheetRefresh = draw;
+    draw();
+  }
+
+  function myUnitSheet(u) {
+    const sh = sheet(u.name, { full: true, onClose: () => { openSheetRefresh = null; } });
+    const draw = () => {
+      const s = unitState(me, u.uid);
+      if (!s) return;
+      const isMV = defence(u.data).isMV;
+      const set = patch => room.update(putUnit(me, u.uid, { ...s, ...patch }));
+      const ctxBase = { myTurn: myTurn(), phase: phase(), engaged: s.engaged, distance: s.engaged ? 1 : view.dist, move: s.move, unitIsMV: isMV, oneShotUsed: new Set(s.oneShot || []) };
+      const distOut = h('b', {}, view.dist + '"');
+      const dist = h('div', { class: 'dist' + (s.engaged ? ' off' : '') },
+        h('div', { class: 'dist-top' }, h('span', {}, 'Distance to target'), distOut),
+        h('input', { type: 'range', min: 1, max: 72, value: view.dist, disabled: s.engaged ? true : null, oninput: e => { view.dist = +e.target.value; distOut.textContent = view.dist + '"'; }, onchange: () => draw() }),
+        h('div', { class: 'chips tight' }, [3, 6, 9, 12, 18, 24, 36, 48].map(d => h('button', { class: 'chip' + (view.dist === d ? ' on' : ''), disabled: s.engaged ? true : null, onclick: () => { view.dist = d; draw(); } }, d + '"'))));
+      const alive = s.models.filter(m => m.w > 0).length;
+      const weaponBoxes = (type) => u.data.weapons.filter(w => (type === 'Melee') === (w.type === 'Melee'))
+        .filter(w => (u.wargear[w.name] ?? 0) > 0)
+        .map(w => {
+          const count = u.wargear[w.name];
+          const used = (type === 'Melee' ? s.struck : s.fired)?.includes(w.name);
+          const results = w.profiles.map(p => canUse(w, p, { ...ctxBase, shot: used, fought: used }));
+          const ok = results.some(r => r.ok);
+          const reason = used ? (type === 'Melee' ? 'Already fought with this weapon this turn' : 'Already fired this turn') : results.find(r => !r.ok)?.reason;
+          return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => pickProfile(u, w, results, ok ? null : reason) },
+            h('div', { class: 'abox-top' }, h('b', {}, w.name), h('span', { class: 'cnt' }, '×' + count)),
+            w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
+            ok ? null : h('div', { class: 'why' }, reason));
+        });
+      const unitStrats = (armies[me].strats || []).filter(x => (u.data.stratagems || []).includes(x.id) || !x.detachmentId);
+      const nowStrats = unitStrats.filter(stratEligible);
+      clear(sh.body).append(h('div', { class: 'pad' },
+        statBoxes(u.data.models[0] || {}),
+        h('div', { class: 'ds-sec' }, 'THIS TURN'),
+        h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => set({ move: k }) }, l))),
+        h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: s.engaged, onchange: e => set({ engaged: e.target.checked }) }), h('span', {}, 'Engaged (within engagement range of an enemy)')),
+        dist,
+        alive ? null : h('div', { class: 'banner' }, 'This unit is destroyed.'),
+        h('div', { class: 'ds-sec' }, 'RANGED WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Ranged')),
+        h('div', { class: 'ds-sec' }, 'MELEE WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Melee')),
+        h('div', { class: 'ds-sec' }, `STRATAGEMS NOW (${nowStrats.length}) · ${cp(me)}CP`),
+        h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (cp(me) < (+x.cp || 0) ? ' off' : ''), onclick: () => stratDetail(x, u) },
+          h('div', { class: 'abox-top' }, h('b', {}, x.name), h('span', { class: 'cnt' }, x.cp + 'CP')), h('div', { class: 'abox-prof' }, x.phase)))),
+        h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(me, u, true),
+        u.enhancement ? h('div', { class: 'ab' }, h('b', {}, '★ ' + u.enhancement.name + ': '), h('span', { html: u.enhancement.desc })) : null,
+        h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Full datasheet')), datasheet(u.data, { counts: u.wargear })),
+        h('button', { class: 'btn ghost', onclick: () => set({ fired: [], struck: [] }) }, 'Reset shot/fought for this unit')));
+    };
+    openSheetRefresh = draw;
+    draw();
+
+    function stratDetail(x, unit) {
+      const s2 = sheet(x.name);
+      s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { useStrat(y, unit.name); s2.close(); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : null })));
+    }
+
+    function pickProfile(unit, w, results, reason) {
+      const go = p => targetPicker(unit, w, p);
+      const choose = async () => {
+        if (w.profiles.length === 1) return go(w.profiles[0]);
+        const s2 = sheet('Choose profile: ' + w.name);
+        s2.body.append(h('div', { class: 'aboxes pad' }, w.profiles.map((p, i) => h('button', { class: 'abox' + (results[i].ok ? '' : ' off'), onclick: () => { s2.close(); go(p); } },
+          h('b', {}, p.name), h('div', { class: 'abox-prof' }, `${p.range}" · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`), p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null))));
+      };
+      if (reason) confirmBox(`Not eligible: ${reason}. Use it anyway (e.g. a stratagem or ability allows it)?`, 'Use anyway').then(ok => ok && choose());
+      else choose();
+    }
+  }
+
+  function targetPicker(unit, w, p) {
+    const s = sheet('Select target');
+    const list = (armies[opp]?.units || []);
+    s.body.append(h('div', { class: 'list' }, list.map(t => {
+      const ts = unitState(opp, t.uid);
+      const alive = ts.models.filter(m => m.w > 0).length;
+      const d = defence(t.data, ts);
+      const ab = activeAbilities(p, d.kws);
+      const hl = [];
+      if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
+      for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply }); } },
+        h('div', { class: 'li-badge theirs' }, initials(t.data.name)),
+        h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
+          hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
+    })));
+  }
+
+  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot }) {
+    const a = unitState(me, unit.uid);
+    const melee = weapon.type === 'Melee';
+    const na = { ...a };
+    if (melee) na.struck = [...new Set([...(a.struck || []), weapon.name])];
+    else na.fired = [...new Set([...(a.fired || []), weapon.name])];
+    if (oneShot) na.oneShot = [...new Set([...(a.oneShot || []), weapon.name])];
+    const ts = unitState(opp, target.uid);
+    await room.update({
+      ...putUnit(me, unit.uid, na),
+      ...putUnit(opp, target.uid, { ...ts, models: newTargetModels }),
+      ...log(`${unit.name} → ${target.name} with ${weapon.name}${weapon.profiles.length > 1 ? ' (' + profile.name + ')' : ''}: ${summary}`),
+    });
+  }
+
+  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); });
+  setCleanup(() => { unsub && unsub(); room.close(); });
+}

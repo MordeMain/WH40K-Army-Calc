@@ -1,0 +1,47 @@
+# WH40K Army Calc
+
+A phone web app for Warhammer 40,000 (11th edition) games: build armies, look up datasheets, and play a live game against a friend where the app tracks CP, turns, wounds and works out every roll for you while you roll real dice.
+
+**Open it:** https://mordemain.github.io/WH40K-Army-Calc/ (add it to your home screen for a full-screen app).
+
+## What it does
+
+- **Armies**: pick a faction and detachment(s), add units, choose unit size, wargear counts and enhancements. Points are added up for you. Armies are saved on your phone; use *Share / export* to send a list to another phone.
+- **Play**: choose an army, then *Create game* (you get a 4-letter code) or *Join* with your opponent's code. Your units are on the top half, your opponent's on the bottom.
+  - The bar in the middle shows the phase, whose turn it is, **Stratagems** (with your CP), and **End Turn**. Ending a turn gives both players 1CP (Gain Core CP).
+  - Tap one of your units: set how it moved this turn, whether it's engaged, and the distance to the target. Weapons that can't be used (out of range, advanced without [ASSAULT], engaged without [CLOSE-QUARTERS], wrong phase, already fired) are greyed out with the reason.
+  - Tap a weapon, then the enemy unit you're attacking. The app tells you how many dice to roll and what you need, applying Rapid Fire, Blast, Cleave, Heavy, cover, Lance, Anti, Melta, Torrent, Sustained/Lethal Hits, Devastating Wounds, invulnerable saves and Feel No Pain.
+  - Enter your roll on the six dice: **tap** a face once per die you rolled with that number, **hold** to remove one. Faces that fail are greyed out; critical results are gold.
+  - *Apply to game* removes the wounds/models from the enemy unit on both phones and logs the attack.
+- **Library**: every faction's datasheets, detachments, enhancements and stratagems, plus core stratagems, with search and filters.
+
+## Online play setup (one time, free)
+
+Online play uses a free Firebase Realtime Database. Until it's set up, *Play* runs in a test mode that only works between two tabs of the same browser.
+
+1. Go to https://console.firebase.google.com and create a project (Analytics can be off).
+2. **Build → Realtime Database → Create database** (any location, start in *locked mode*).
+3. In the database's **Rules** tab, paste this and publish:
+   ```json
+   { "rules": { "rooms": { ".read": true, ".write": true } } }
+   ```
+4. **Project settings → Your apps → Web (`</>`)**, register an app, and copy the `firebaseConfig` values into [js/firebase-config.js](js/firebase-config.js) (make sure `databaseURL` is included).
+5. Commit and push. GitHub Pages updates in a minute or two.
+
+The web config is not a secret, but anyone with the link could write to `rooms/`; for a two-person app that's fine.
+
+## Updating the rules data
+
+Data comes from Wahapedia's 11th edition CSV export. To refresh it:
+
+```
+node tools/build-data.mjs --download
+```
+
+This writes `data/index.json` and `data/f/<faction>.json`. Commit the changes.
+
+## Notes
+
+- Hit and wound roll modifiers are capped at +1/−1.
+- The defender chooses which models die; damage is applied to an already-wounded model first, then the last model in the unit. Adjust models by hand in the unit sheet if needed.
+- Leaders attaching to bodyguard units isn't modelled yet; play them as separate units or adjust wounds by hand.

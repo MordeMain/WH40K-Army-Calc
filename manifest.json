@@ -1,0 +1,9 @@
+{
+  "name": "WH40K Army Calc",
+  "short_name": "40K Calc",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#1f3236",
+  "theme_color": "#1f3236",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
