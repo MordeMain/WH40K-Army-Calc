@@ -317,3 +317,7 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .dl-status { font-weight: 600; }
 .dl-bar { height: 10px; background: #dde3e2; border-radius: 6px; overflow: hidden; margin: 8px 0 14px; }
 .dl-bar span { display: block; height: 100%; width: 0; background: var(--gold); transition: width .3s; }
+.step-btn[disabled] { opacity: .3; background: #eef1f0; }
+.gear-note { font-size: 11px; color: var(--muted); font-weight: 600; }
+.gear-note.why { color: #9a6b00; }
+.gear-row.locked .gear-name { color: #8a9796; }

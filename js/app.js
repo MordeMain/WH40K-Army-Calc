@@ -1,7 +1,7 @@
 import { h, clear, sheet, toast, confirmBox, promptBox, datasheet, stratCard, stepper, initials } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
-import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders } from './rules.js';
+import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange } from './rules.js';
 import { playScreen } from './play.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
@@ -253,8 +253,12 @@ async function armyEditor(id) {
     const opts = sizeOptions(u);
     const body = h('div', { class: 'pad' });
     s.body.append(body);
+    const range = sizeRange(u);
     const draw = () => {
       clear(body);
+      const W = wargearRules(u, au.size);
+      const counts = au.wargear || {};
+      const bad = W.problems(counts);
       body.append(
         photoField(u.id, u.name),
         h('div', { class: 'field' }, h('label', {}, 'Unit size / points'),
@@ -266,12 +270,23 @@ async function armyEditor(id) {
               save(); draw();
             },
           }, opts.map((o, k) => h('option', { value: k, selected: (au.costIdx || 0) === k }, `${o.desc} — ${o.cost} pts`)))),
-        h('div', { class: 'field' }, h('label', {}, 'Models in unit'), stepper(au.size, { min: 1, max: 40, onChange: v => { au.size = v; save(); } })),
+        h('div', { class: 'field' }, h('label', {}, `Models in unit (${range.min === range.max ? range.min : range.min + '–' + range.max})`),
+          stepper(au.size, { min: range.min, max: range.max, onChange: v => { au.size = v; au.wargear = defaultWargear(u, v); save(); draw(); } })),
         h('div', { class: 'field' }, h('label', {}, 'Wargear (how many of each weapon the unit carries)'),
           h('div', { class: 'hint', html: u.loadout }),
           u.options.length ? h('details', { class: 'hint' }, h('summary', {}, 'Wargear options'), u.options.map(o => h('div', { html: '• ' + o }))) : null,
-          u.weapons.map(w => h('div', { class: 'gear-row' }, h('div', { class: 'gear-name' }, w.name, h('small', {}, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`)),
-            stepper(au.wargear?.[w.name] || 0, { min: 0, max: 40, onChange: v => { au.wargear = { ...au.wargear, [w.name]: v }; save(); } })))),
+          bad.length ? h('div', { class: 'banner' }, `This loadout isn't allowed by the datasheet (${[...new Set(bad)].join(', ')}).`,
+            h('button', { class: 'btn small', style: { marginTop: '8px' }, onclick: () => { au.wargear = defaultWargear(u, au.size); save(); draw(); } }, 'Reset to starting loadout')) : null,
+          h('div', { class: 'hint' }, 'To take a special weapon, first unequip (−) the weapon it replaces.'),
+          u.weapons.map(w => {
+            const n = counts[w.name] || 0;
+            const add = W.canAdd(counts, w.name);
+            const mx = W.max(w.name);
+            const note = !add.ok ? add.reason : (Number.isFinite(mx) && mx > 0 ? `up to ${mx}` : '');
+            return h('div', { class: 'gear-row' + (!n && !add.ok ? ' locked' : '') },
+              h('div', { class: 'gear-name' }, w.name, h('small', {}, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`), note ? h('div', { class: 'gear-note' + (add.ok ? '' : ' why') }, note) : null),
+              stepper(n, { min: 0, max: 999, canInc: add.ok, onChange: v => { au.wargear = { ...counts, [w.name]: v }; save(); draw(); } }));
+          })),
         attachField(),
         enhancementField(),
         h('div', { class: 'field' }, h('label', {}, 'Nickname (optional)'), h('input', { class: 'input', value: au.nick || '', placeholder: 'e.g. Squad Ardent', onchange: e => { au.nick = e.target.value.trim(); save(); } })),

@@ -95,12 +95,12 @@ export function dicePad({ selectable, kind = () => '', label = f => '', onChange
 }
 
 /** Numeric stepper */
-export function stepper(value, { min = 0, max = 999, onChange, label }) {
+export function stepper(value, { min = 0, max = 999, onChange, label, canInc = true }) {
   const out = h('span', { class: 'step-val' }, String(value));
   const set = v => { value = Math.max(min, Math.min(max, v)); out.textContent = value; onChange && onChange(value); };
   return h('div', { class: 'stepper' }, label ? h('span', { class: 'step-label' }, label) : null,
-    h('button', { class: 'step-btn', type: 'button', onclick: () => set(value - 1) }, '−'), out,
-    h('button', { class: 'step-btn', type: 'button', onclick: () => set(value + 1) }, '+'));
+    h('button', { class: 'step-btn', type: 'button', disabled: value <= min ? true : null, onclick: () => set(value - 1) }, '−'), out,
+    h('button', { class: 'step-btn', type: 'button', disabled: !canInc || value >= max ? true : null, onclick: () => set(value + 1) }, '+'));
 }
 
 // ---------- datasheet rendering (styled after the printed cards) ----------------------

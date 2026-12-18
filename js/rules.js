@@ -194,7 +194,15 @@ export function buildUnitModels(pu) {
 
 /** Build per-model wound tracking from composition + chosen size. */
 export function buildModels(unit, size) {
-  const comp = (unit.composition || []).map(line => {
+  // "1 Sergeant and 9 Troopers" lines and "OR" alternatives: use the variant that fits the chosen size
+  const variants = [[]];
+  for (const line of unit.composition || []) {
+    if (/^or$/i.test(line.trim())) { variants.push([]); continue; }
+    variants[variants.length - 1].push(...line.split(/\s+and\s+(?=\d)/));
+  }
+  const minOf = v => v.reduce((t, l) => t + (parseInt(l) || 0), 0);
+  const pickV = variants.length > 1 && size ? variants.reduce((b, v) => (Math.abs(minOf(v) - size) < Math.abs(minOf(b) - size) ? v : b)) : variants[0];
+  const comp = pickV.map(line => {
     const m = /^(\d+)(?:-(\d+))?\s+(.+?)(?:\s+models?)?$/i.exec(line.trim());
     return m ? { min: +m[1], max: +(m[2] || m[1]), name: m[3] } : null;
   }).filter(Boolean);
@@ -221,6 +229,18 @@ export function buildModels(unit, size) {
   return out.map(m => ({ ...m, w: m.W }));
 }
 
+/** Smallest and largest legal model count from the unit composition (e.g. "1 Sergeant / 4-9 Intercessors" -> 5..10). */
+export function sizeRange(unit) {
+  const variants = [[]];
+  for (const line of unit.composition || []) {
+    if (/^or$/i.test(line.trim())) { variants.push([]); continue; }
+    variants[variants.length - 1].push(...line.split(/\s+and\s+(?=\d)/));
+  }
+  const ranges = variants.map(v => v.reduce((r, l) => { const m = /^(\d+)(?:-(\d+))?/.exec(l.trim()); return m ? [r[0] + +m[1], r[1] + +(m[2] || m[1])] : r; }, [0, 0])).filter(r => r[1] > 0);
+  if (!ranges.length) return { min: 1, max: 40 };
+  return { min: Math.min(...ranges.map(r => r[0])), max: Math.max(...ranges.map(r => r[1])) };
+}
+
 /** Parse unit size options from the points list ("5 models" → 5). */
 export function sizeOptions(unit) {
   const opts = [];
@@ -241,7 +261,8 @@ export function defaultSize(unit) {
 export function defaultWargear(unit, size) {
   const models = buildModels(unit, size);
   const res = {};
-  const byName = new Map(unit.weapons.map(w => [w.name.toLowerCase(), w.name]));
+  const look = weaponLookup(unit);
+  const byName = { get: n => look(n) };
   const secs = (unit.loadout || '').split(/<b>/i).slice(1);
   for (const sec of secs) {
     const [headRaw, rest = ''] = sec.split(/<\/b>/i);
@@ -250,7 +271,8 @@ export function defaultWargear(unit, size) {
     if (/every model|each model/.test(head)) n = size;
     else if ((m = /every (.+?) (?:is|are) equipped/.exec(head))) {
       const who = m[1].replace(/s$/, '');
-      n = models.filter(x => x.name.toLowerCase().includes(who)).length || 1;
+      const sing = x => x.toLowerCase().replace(/s$/, '');
+      n = models.filter(x => sing(x.name) === sing(who)).length || models.filter(x => x.name.toLowerCase().includes(who)).length || 1;
     }
     const items = rest.replace(/<[^>]*>/g, ' ').split(/;|\.\s|\.$/);
     for (const it of items) {
@@ -262,6 +284,169 @@ export function defaultWargear(unit, size) {
   }
   if (!Object.keys(res).length) for (const w of unit.weapons) res[w.name] = 1;
   return res;
+}
+
+// ---- wargear limits ----------------------------------------------------------------
+// Turns the datasheet's "Wargear options" into limits: a special weapon can only be added when the
+// weapon it replaces has been unequipped and the option still has a use left ("For every 5 models…",
+// "The Sergeant…", "1 Battle Sister…", "duplicates are not allowed").
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, a: 1, an: 1 };
+const toNum = w => (w == null ? 1 : /^\d+$/.test(w) ? +w : NUM[w.toLowerCase()] ?? 1);
+const clean = s => s.replace(/<[^>]*>/g, ' ').replace(/[’‘]/g, "'").replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+const key = s => s.toLowerCase().replace(/[’‘]/g, "'").replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+
+function weaponLookup(unit) {
+  const map = new Map();
+  for (const w of unit.weapons) {
+    const k = key(w.name);
+    map.set(k, w.name);
+    map.set(k.replace(/s$/, ''), w.name);
+    if (!k.endsWith('s')) map.set(k + 's', w.name);
+  }
+  return name => map.get(key(name).replace(/^\d+\s+/, '')) || null;
+}
+
+/** "1 plasma pistol and 1 Astartes chainsword" -> [{w:'Plasma Pistol',n:1},{w:'Astartes Chainsword',n:1}] (weapons only). */
+const QTY = /^\s*(\d+|one|two|three|four|a|an)\s+/i;
+function qty(t) { const m = QTY.exec(t); return { n: m ? toNum(m[1]) : 1, name: t.replace(QTY, '').replace(/[.;]\s*$/, '').trim() }; }
+function choiceWeapons(text, find) {
+  const whole = qty(text);
+  if (find(whole.name)) return [{ w: find(whole.name), n: whole.n }];   // e.g. "1 Knives and Fists"
+  return text.split(/\s+and\s+|,\s*(?=\d)/).map(qty).map(x => ({ w: find(x.name), n: x.n })).filter(x => x.w);
+}
+
+export function parseWargearOptions(unit) {
+  const find = weaponLookup(unit);
+  const foot = unit.options.map(clean).find(o => /^\*/.test(o) || /cannot (select|take) the same (weapon|option) more than once/i.test(o)) || '';
+  const footDup = /same (weapon|option) more than once/i.test(foot);
+  const footTwiceAt = (/unless it contains (\d+) models/i.exec(foot) || [])[1];
+  const out = [];
+  for (const raw of unit.options) {
+    const items = [...raw.matchAll(/<li>([\s\S]*?)<\/li>/gi)].map(m => clean(m[1]));
+    const text = clean(raw.replace(/<ul[\s\S]*$/i, ''));
+    if (/^\*|^none\.?$/i.test(text)) continue;
+    const m = /^(.*?)\s+(?:can|must|may)\s+(.*)$/i.exec(text);
+    if (!m) continue;
+    let who = m[1];
+    const rest = m[2];
+    // weapons being replaced: "X's 2 starcannons can be replaced", "can have their A and B replaced", "can replace their A with"
+    let replaces = [];
+    const r1 = /(?:'s|\btheir|\bits|\bhis|\bher)\s+(.+?)\s+(?:can\s+(?:each\s+)?be\s+|it is equipped with\s+)?replaced/i.exec(text)
+      || /\breplace (?:their|its|his|her|each)\s+(.+?)\s+with\b/i.exec(text);
+    if (r1) {
+      const t = r1[1].replace(/^each\s+/i, '');
+      const whole = qty(t);
+      replaces = find(whole.name) ? [{ w: find(whole.name), n: whole.n }] : t.split(/\s+and\s+|,\s*/).map(qty).map(x => ({ w: find(x.name), n: x.n })).filter(x => x.w);
+    }
+    const possessive = /^(.*?)'s\s+.+$/.exec(who);
+    if (possessive) who = possessive[1];
+    who = who.replace(/^each of this model$/i, 'this model');
+    // choices
+    let choices = [];
+    if (items.length) choices = items.map(t => choiceWeapons(t, find));
+    else {
+      const after = /(?:replaced with|equipped with|with)(?: (?:one|up to \w+) of the following[^:]*:)?\s*(.+)$/i.exec(rest);
+      if (after) {
+        const list = after[1].replace(/\(.*?\)/g, '').replace(/\.$/, '');
+        choices = /of the following/i.test(rest) ? list.split(/,\s*(?=\d)/).map(t => choiceWeapons(t, find)) : [choiceWeapons(list, find)];
+      }
+    }
+    choices = choices.filter(c => c.length);
+    if (!choices.length) continue;   // not about weapons (icons, tokens…)
+    const upTo = /up to (\w+) of the following/i.exec(rest);
+    const starred = /\*/.test(raw.replace(/<li>[\s\S]*?<\/li>/gi, '')) || /following\*/.test(raw);
+    out.push({
+      text, who, replaces, choices, picks: upTo ? toNum(upTo[1]) : 1,
+      dup: (footDup && starred) || /duplicates are not allowed|same weapon more than once/i.test(text),
+      twiceAt: footDup && starred && footTwiceAt ? +footTwiceAt : 0,
+    });
+  }
+  return out;
+}
+
+function capFor(who, size, models) {
+  const w = clean(who);
+  const named = n => {
+    const sing = x => key(x).replace(/\s+models?$/, '').replace(/s$/, '');
+    const k = sing(n);
+    if (!k || /^(model|models'?|this unit)\b/.test(k) || /^models? in (this|the) unit/.test(k)) return size;
+    if (/\bthis model\b/.test(k)) return 99;   // "any number of this model's X": limited by how many X it has
+    const exact = models.filter(x => sing(x.name) === k).length;
+    if (exact) return exact;
+    return models.filter(x => sing(x.name).includes(k)).length || models.filter(x => k.includes(sing(x.name))).length;
+  };
+  let m;
+  if ((m = /^if this unit contains (\d+)(?: or more)? models?,?\s*(.*)$/i.exec(w))) return size >= +m[1] ? capFor(m[2], size, models) : 0;
+  if ((m = /^for every (\d+) models in (?:this|the) unit,?\s*(?:up to\s+)?(\w+)/i.exec(w))) return Math.floor(size / +m[1]) * toNum(m[2]);
+  if (/^this (model|unit)/i.test(w)) return 1;
+  if ((m = /^any number of (.+)$/i.exec(w))) return /this model/i.test(m[1]) ? 99 : named(m[1]);
+  if ((m = /^(?:each|every) (.+)$/i.exec(w))) return named(m[1]);
+  if ((m = /^up to (\d+|one|two|three|four|five) (.+)$/i.exec(w))) return Math.min(toNum(m[1]), named(m[2]) || toNum(m[1]));
+  if ((m = /^(\d+|one|two|three|four|five) (.+)$/i.exec(w))) return Math.min(toNum(m[1]), named(m[2]) || toNum(m[1]));
+  if ((m = /^the (.+)$/i.exec(w))) return named(m[1]) || 1;
+  return size;
+}
+
+/**
+ * Wargear limits for a unit of a given size. Returns
+ *  { defaults, max(w), canAdd(counts, w) -> {ok, reason}, problems(counts) -> [text] }
+ */
+export function wargearRules(unit, size) {
+  const models = buildModels(unit, size);
+  const defaults = defaultWargear(unit, size);
+  const opts = parseWargearOptions(unit).map(o => ({ ...o, cap: capFor(o.who, size, models) * (o.picks || 1), dupMax: o.dup ? (o.twiceAt && size >= o.twiceAt ? 2 : 1) : Infinity }));
+  const D = w => defaults[w] || 0;
+  const inChoice = (o, w) => o.choices.find(c => c.some(x => x.w === w));
+  const optsWith = w => opts.filter(o => inChoice(o, w));
+  const known = new Set([...Object.keys(defaults), ...opts.flatMap(o => o.choices.flat().map(x => x.w))]);
+  const free = w => !known.has(w);   // the datasheet text couldn't be read for this weapon: don't restrict it
+  const max = w => {
+    if (free(w)) return Infinity;
+    return D(w) + optsWith(w).reduce((s, o) => s + Math.min(o.cap, o.dupMax) * inChoice(o, w).find(x => x.w === w).n, 0);
+  };
+  /** Weapons in these counts that the default loadout plus the options can't account for. */
+  function unexplained(counts, ignoreSlots = false) {
+    const slots = {};
+    for (const w of Object.keys(defaults)) slots[w] = ignoreSlots ? Infinity : D(w) - Math.min(counts[w] || 0, D(w));
+    const left = opts.map(o => o.cap);
+    const dupUsed = opts.map(() => new Map());
+    const credit = opts.map(() => new Map());   // extra weapons granted by one use (companions, "2 heavy flamers")
+    const extras = [];
+    for (const w of Object.keys(counts)) if (!free(w)) for (let i = 0; i < (counts[w] || 0) - D(w); i++) extras.push(w);
+    extras.sort((a, b) => optsWith(a).length - optsWith(b).length);
+    const bad = [];
+    for (const w of extras) {
+      let done = false;
+      for (let i = 0; i < opts.length && !done; i++) {
+        if ((credit[i].get(w) || 0) > 0) { credit[i].set(w, credit[i].get(w) - 1); done = true; }
+      }
+      for (let i = 0; i < opts.length && !done; i++) {
+        const o = opts[i];
+        const choice = inChoice(o, w);
+        if (!choice || left[i] <= 0) continue;
+        if ((dupUsed[i].get(w) || 0) >= o.dupMax) continue;
+        if (o.replaces.some(r => (slots[r.w] ?? 0) < r.n)) continue;
+        left[i]--; o.replaces.forEach(r => { slots[r.w] -= r.n; });
+        dupUsed[i].set(w, (dupUsed[i].get(w) || 0) + 1);
+        for (const x of choice) { const extra = x.n - (x.w === w ? 1 : 0); if (extra > 0) credit[i].set(x.w, (credit[i].get(x.w) || 0) + extra); }
+        done = true;
+      }
+      if (!done) bad.push(w);
+    }
+    return bad;
+  }
+  function canAdd(counts, w) {
+    const n = counts[w] || 0;
+    const mx = max(w);
+    if (n >= mx) return { ok: false, reason: mx ? `Max ${mx} for this unit` : 'Not an option for this unit size' };
+    if (!unexplained({ ...counts, [w]: n + 1 }).length) return { ok: true };
+    const reps = [...new Set(optsWith(w).flatMap(o => o.replaces.map(r => r.w)))];
+    if (D(w) && n < D(w)) return { ok: false, reason: 'Unequip a replacement weapon first' };
+    if (reps.length && !unexplained({ ...counts, [w]: n + 1 }, true).length) return { ok: false, reason: `Unequip ${reps.map(r => 'a ' + r).join(' or ')} first` };
+    const rivals = [...new Set(optsWith(w).flatMap(o => o.choices.flat().map(x => x.w)))].filter(x => x !== w && (counts[x] || 0) > D(x));
+    return { ok: false, reason: rivals.length ? `Option already used (${rivals.join(', ')})` : 'No more of these allowed' };
+  }
+  return { defaults, options: opts, max, canAdd, problems: counts => unexplained(counts) };
 }
 
 // ---- eligibility ------------------------------------------------------------
