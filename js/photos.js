@@ -31,42 +31,60 @@ export function setPhoto(id, dataUrl, { fromPC = false } = {}) {
   return true;
 }
 
-/** One-time import from tools/share-photos.py running on a PC on the same Wi-Fi. */
-export function importFromPC(onDone) {
-  const s = sheet('Import photos from PC');
-  const addr = h('input', { class: 'input', value: getPrefs().photoPC || 'http://192.168.', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off' });
-  const status = h('p', { class: 'muted' });
-  let saved = 0, skipped = 0, from = '';
+// Default address printed by tools/share-photos.py on the home PC; editable if the PC's address changes.
+const DEFAULT_PC = 'http://192.168.0.12:8791';
+/** True once this phone has downloaded the photos (the Download button then disappears). */
+export const photosDownloaded = () => !!getPrefs().photosImported;
+
+/**
+ * One-tap download from tools/share-photos.py running on the PC (same Wi-Fi).
+ * Must be called straight from a tap: the browser only allows the transfer tab to open then.
+ */
+export function downloadPhotos(onDone) {
+  const s = sheet('Download unit photos');
+  const addr = h('input', { class: 'input', value: getPrefs().photoPC || DEFAULT_PC, inputmode: 'url', autocapitalize: 'off', autocorrect: 'off' });
+  const status = h('p', { class: 'dl-status' });
+  const bar = h('span');
+  const retry = h('div', { class: 'dl-retry', style: { display: 'none' } },
+    h('p', { class: 'muted' }, 'Make sure share-photos.py is running on the PC and this phone is on the same Wi-Fi. Check the address it printed:'),
+    h('div', { class: 'field' }, h('label', {}, 'PC address'), addr),
+    h('button', { class: 'btn big', onclick: () => connect() }, 'Try again'));
+  let saved = 0, skipped = 0, from = '', timer = null, heard = false;
+  const fail = msg => { status.textContent = msg; retry.style.display = ''; };
   const onMsg = e => {
     if (e.origin !== from) return;
+    heard = true; clearTimeout(timer);
     if (e.data?.type === 'wh40k-photos') {
       for (const it of e.data.items) for (const id of it.ids) { if (own.has(id)) { skipped++; continue; } setPhoto(id, it.data, { fromPC: true }); saved++; }
-      status.textContent = `Saving… ${saved} photos`;
+      status.textContent = `Downloading… ${saved} photos`;
+      bar.style.width = Math.min(95, saved / 9) + '%';
     } else if (e.data?.type === 'wh40k-photos-done') {
       e.source.postMessage({ type: 'wh40k-photos-saved', saved }, from);
       window.removeEventListener('message', onMsg);
+      bar.style.width = '100%';
       status.textContent = `Done: ${saved} unit photos saved on this phone${skipped ? ` (${skipped} kept your own photo)` : ''}.`;
-      toast(`${saved} photos imported`);
+      setPrefs({ photosImported: true });
+      toast(`${saved} photos downloaded`);
       onDone && onDone();
+      setTimeout(() => s.close(), 1800);
     }
   };
-  s.body.append(h('div', { class: 'pad' },
-    h('p', {}, 'On your PC, run the photo script (tools/share-photos.py). Make sure this phone is on the same Wi-Fi, then enter the address it shows.'),
-    h('div', { class: 'field' }, h('label', {}, 'PC address'), addr),
-    h('button', {
-      class: 'btn big', onclick: () => {
-        let a = addr.value.trim().replace(/\/+$/, '');
-        if (!/^https?:\/\//.test(a)) a = 'http://' + a;
-        try { from = new URL(a).origin; } catch { return toast('That address does not look right'); }
-        setPrefs({ photoPC: a });
-        window.removeEventListener('message', onMsg);
-        window.addEventListener('message', onMsg);
-        const w = window.open(`${a}/share.html?origin=${encodeURIComponent(location.origin)}`, 'wh40k-photos');
-        status.textContent = w ? 'Connecting… keep this tab open until it says Done.' : 'Your browser blocked the new tab — allow pop-ups for this site and try again.';
-      },
-    }, 'Connect'),
-    status,
-    h('p', { class: 'muted' }, `Photos on this phone now: ${photoCount()}. Photos you added yourself are kept.`)));
+  function connect() {
+    let a = addr.value.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//.test(a)) a = 'http://' + a;
+    try { from = new URL(a).origin; } catch { return fail('That address does not look right.'); }
+    setPrefs({ photoPC: a });
+    retry.style.display = 'none'; heard = false; saved = 0; skipped = 0; bar.style.width = '0';
+    window.removeEventListener('message', onMsg);
+    window.addEventListener('message', onMsg);
+    const w = window.open(`${a}/share.html?origin=${encodeURIComponent(location.origin)}`, 'wh40k-photos');
+    if (!w) return fail('Your browser blocked the download tab. Allow pop-ups for this site, then try again.');
+    status.textContent = 'Connecting to your PC… a tab opens; come back here when it says the photos are saved.';
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (!heard) fail("Couldn't reach your PC."); }, 20000);
+  }
+  s.body.append(h('div', { class: 'pad' }, status, h('div', { class: 'dl-bar' }, bar), retry));
+  connect();
 }
 
 /** Content for a round/square badge: the photo if there is one, otherwise the initials. */

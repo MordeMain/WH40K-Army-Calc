@@ -312,3 +312,8 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .photo-btns { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .ds-photo { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
 .li-badge:has(img), .tile-badge:has(img), .photo-big:has(img) { background: #fff; border: 1px solid var(--line); }
+.home-btn.dl { border-left-color: var(--gold); text-align: left; border-top: 0; border-right: 0; border-bottom: 0; width: 100%; }
+.home-btn.dl .hb-ico { background: var(--gold); color: #1b1b1b; }
+.dl-status { font-weight: 600; }
+.dl-bar { height: 10px; background: #dde3e2; border-radius: 6px; overflow: hidden; margin: 8px 0 14px; }
+.dl-bar span { display: block; height: 100%; width: 0; background: var(--gold); transition: width .3s; }

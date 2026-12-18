@@ -3,7 +3,7 @@ import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
 import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders } from './rules.js';
 import { playScreen } from './play.js';
-import { getPhoto, avatar, photoField, loadPhotos, importFromPC, photoCount } from './photos.js';
+import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
 const app = document.getElementById('app');
 let cleanup = null;
@@ -30,7 +30,10 @@ function home() {
     h('nav', { class: 'home-menu' },
       h('a', { class: 'home-btn', href: '#/armies' }, h('span', { class: 'hb-ico' }, '⛨'), h('span', {}, h('b', {}, 'ARMIES'), h('small', {}, 'Build lists, wargear, detachments'))),
       h('a', { class: 'home-btn', href: '#/play' }, h('span', { class: 'hb-ico' }, '⚔'), h('span', {}, h('b', {}, 'PLAY'), h('small', {}, 'Battle your opponent live'))),
-      h('a', { class: 'home-btn', href: '#/library' }, h('span', { class: 'hb-ico' }, '☰'), h('span', {}, h('b', {}, 'LIBRARY'), h('small', {}, 'Datasheets, stratagems, detachments')))),
+      h('a', { class: 'home-btn', href: '#/library' }, h('span', { class: 'hb-ico' }, '☰'), h('span', {}, h('b', {}, 'LIBRARY'), h('small', {}, 'Datasheets, stratagems, detachments'))),
+      // shown until this phone has the unit photos, then it goes away
+      photosDownloaded() ? null : h('button', { class: 'home-btn dl', onclick: () => downloadPhotos(() => home()) },
+        h('span', { class: 'hb-ico' }, '⇩'), h('span', {}, h('b', {}, 'DOWNLOAD PHOTOS'), h('small', {}, 'Get the unit photos from your PC (same Wi-Fi)')))),
     h('div', { class: 'home-foot', id: 'upd' })));
   loadIndex().then(i => { const u = document.getElementById('upd'); if (u) u.textContent = 'Data updated ' + i.updated.slice(0, 10); });
 }
@@ -40,7 +43,6 @@ async function library() {
   const main = shell('Library', { back: '#/' });
   const idx = await loadIndex();
   main.append(h('div', { class: 'list' },
-    h('button', { class: 'list-item', onclick: () => importFromPC(() => library()) }, h('div', { class: 'li-badge core' }, '⇩'), h('div', { class: 'li-main' }, h('b', {}, 'Import photos from PC'), h('small', {}, `${photoCount()} unit photos on this phone`))),
     h('a', { class: 'list-item', href: '#/library/core' }, h('div', { class: 'li-badge core' }, 'C'), h('div', { class: 'li-main' }, h('b', {}, 'Core Stratagems'), h('small', {}, idx.coreStratagems.length + ' stratagems'))),
     idx.factions.filter(f => f.units).map(f => h('a', { class: 'list-item', href: '#/library/' + f.id },
       h('div', { class: 'li-badge' }, initials(f.name)), h('div', { class: 'li-main' }, h('b', {}, f.name), h('small', {}, `${f.units} units · ${f.detachments} detachments`)), h('span', { class: 'chev' }, '›')))));

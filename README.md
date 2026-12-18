@@ -42,7 +42,7 @@ Your photos stay on your PC; they are never put in this repo or on the website.
    It matches each file name to a datasheet (`--list` shows the matches only), shrinks the photos into a
    temporary folder, and prints an address like `http://192.168.0.12:8791`. If Windows asks, allow Python on
    Private networks.
-2. On each phone (same Wi-Fi): **Library → Import photos from PC**, enter the address, tap **Connect**. A tab
+2. On each phone (same Wi-Fi): tap **Download photos** on the home screen (it uses that address; if it changes, the app asks for the new one). A tab
    opens, sends the photos to the app and says when they're saved.
 3. After both phones have imported (`--phones 2` by default), the script stops and deletes its temporary files.
 
