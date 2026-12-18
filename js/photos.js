@@ -1,15 +1,72 @@
-// Your own unit photos (e.g. pictures of your painted models), one per datasheet, stored on this phone.
-import { h, toast, confirmBox, initials } from './ui.js';
+// Unit photos, one per datasheet, stored only on this phone (IndexedDB, room for hundreds).
+// Photos come from "Add photo" on a unit, or a one-time import from your PC (tools/share-photos.py).
+import { h, toast, confirmBox, initials, sheet } from './ui.js';
+import { getPrefs, setPrefs } from './store.js';
 
-const KEY = 'wh40k.photos.v1';
-const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+const OLD_KEY = 'wh40k.photos.v1';
+const cache = new Map();   // datasheet id -> data URL
+const own = new Set();     // ids whose photo was picked on this phone (an import never replaces these)
+let dbp = null;
+const db = () => dbp || (dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('wh40k-photos', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('photos');
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+}));
+const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('photos', mode); fn(t.objectStore('photos')); t.oncomplete = res; t.onerror = () => rej(t.error); }); };
 
-export const getPhoto = id => (id ? read()[id] || null : null);
-export function setPhoto(id, dataUrl) {
-  const all = read();
-  if (dataUrl) all[id] = dataUrl; else delete all[id];
-  try { localStorage.setItem(KEY, JSON.stringify(all)); return true; }
-  catch { toast('Phone storage is full — remove some photos first'); return false; }
+/** Load every stored photo into memory; call once before the first screen is drawn. */
+export async function loadPhotos() {
+  try {
+    await tx('readonly', st => { const r = st.openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return; cache.set(c.key, c.value.data); if (c.value.own) own.add(c.key); c.continue(); }; });
+    const old = JSON.parse(localStorage.getItem(OLD_KEY) || 'null');   // photos saved by the earlier version
+    if (old) { for (const [id, d] of Object.entries(old)) if (!cache.has(id)) setPhoto(id, d); localStorage.removeItem(OLD_KEY); }
+  } catch (e) { console.warn('Photos unavailable', e); }
+}
+export const getPhoto = id => (id ? cache.get(id) || null : null);
+export const photoCount = () => cache.size;
+export function setPhoto(id, dataUrl, { fromPC = false } = {}) {
+  if (dataUrl) { cache.set(id, dataUrl); if (!fromPC) own.add(id); } else { cache.delete(id); own.delete(id); }
+  tx('readwrite', st => (dataUrl ? st.put({ data: dataUrl, own: !fromPC }, id) : st.delete(id))).catch(() => toast('Could not save the photo — phone storage may be full'));
+  return true;
+}
+
+/** One-time import from tools/share-photos.py running on a PC on the same Wi-Fi. */
+export function importFromPC(onDone) {
+  const s = sheet('Import photos from PC');
+  const addr = h('input', { class: 'input', value: getPrefs().photoPC || 'http://192.168.', inputmode: 'url', autocapitalize: 'off', autocorrect: 'off' });
+  const status = h('p', { class: 'muted' });
+  let saved = 0, skipped = 0, from = '';
+  const onMsg = e => {
+    if (e.origin !== from) return;
+    if (e.data?.type === 'wh40k-photos') {
+      for (const it of e.data.items) for (const id of it.ids) { if (own.has(id)) { skipped++; continue; } setPhoto(id, it.data, { fromPC: true }); saved++; }
+      status.textContent = `Saving… ${saved} photos`;
+    } else if (e.data?.type === 'wh40k-photos-done') {
+      e.source.postMessage({ type: 'wh40k-photos-saved', saved }, from);
+      window.removeEventListener('message', onMsg);
+      status.textContent = `Done: ${saved} unit photos saved on this phone${skipped ? ` (${skipped} kept your own photo)` : ''}.`;
+      toast(`${saved} photos imported`);
+      onDone && onDone();
+    }
+  };
+  s.body.append(h('div', { class: 'pad' },
+    h('p', {}, 'On your PC, run the photo script (tools/share-photos.py). Make sure this phone is on the same Wi-Fi, then enter the address it shows.'),
+    h('div', { class: 'field' }, h('label', {}, 'PC address'), addr),
+    h('button', {
+      class: 'btn big', onclick: () => {
+        let a = addr.value.trim().replace(/\/+$/, '');
+        if (!/^https?:\/\//.test(a)) a = 'http://' + a;
+        try { from = new URL(a).origin; } catch { return toast('That address does not look right'); }
+        setPrefs({ photoPC: a });
+        window.removeEventListener('message', onMsg);
+        window.addEventListener('message', onMsg);
+        const w = window.open(`${a}/share.html?origin=${encodeURIComponent(location.origin)}`, 'wh40k-photos');
+        status.textContent = w ? 'Connecting… keep this tab open until it says Done.' : 'Your browser blocked the new tab — allow pop-ups for this site and try again.';
+      },
+    }, 'Connect'),
+    status,
+    h('p', { class: 'muted' }, `Photos on this phone now: ${photoCount()}. Photos you added yourself are kept.`)));
 }
 
 /** Content for a round/square badge: the photo if there is one, otherwise the initials. */

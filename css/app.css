@@ -311,3 +311,4 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .photo-big img { width: 100%; height: 100%; object-fit: cover; }
 .photo-btns { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .ds-photo { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+.li-badge:has(img), .tile-badge:has(img), .photo-big:has(img) { background: #fff; border: 1px solid var(--line); }

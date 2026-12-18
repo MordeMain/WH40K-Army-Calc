@@ -31,6 +31,23 @@ Online play uses a free Firebase Realtime Database (already configured in [js/fi
 
 The web config is not a secret, but anyone with the link could write to `rooms/`; for a two-person app that's fine.
 
+## Loading your unit photos onto your phones (one time)
+
+Your photos stay on your PC; they are never put in this repo or on the website.
+
+1. On the PC, run (folder = one sub-folder per faction, file names = unit names):
+   ```
+   python tools/share-photos.py "C:\path\to\your\photos"
+   ```
+   It matches each file name to a datasheet (`--list` shows the matches only), shrinks the photos into a
+   temporary folder, and prints an address like `http://192.168.0.12:8791`. If Windows asks, allow Python on
+   Private networks.
+2. On each phone (same Wi-Fi): **Library → Import photos from PC**, enter the address, tap **Connect**. A tab
+   opens, sends the photos to the app and says when they're saved.
+3. After both phones have imported (`--phones 2` by default), the script stops and deletes its temporary files.
+
+Photos you add yourself on the phone (*+ Add photo*) are never replaced by an import.
+
 ## Updating the rules data
 
 Data comes from Wahapedia's 11th edition CSV export. To refresh it:

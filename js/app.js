@@ -3,7 +3,7 @@ import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
 import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders } from './rules.js';
 import { playScreen } from './play.js';
-import { getPhoto, avatar, photoField } from './photos.js';
+import { getPhoto, avatar, photoField, loadPhotos, importFromPC, photoCount } from './photos.js';
 
 const app = document.getElementById('app');
 let cleanup = null;
@@ -40,6 +40,7 @@ async function library() {
   const main = shell('Library', { back: '#/' });
   const idx = await loadIndex();
   main.append(h('div', { class: 'list' },
+    h('button', { class: 'list-item', onclick: () => importFromPC(() => library()) }, h('div', { class: 'li-badge core' }, '⇩'), h('div', { class: 'li-main' }, h('b', {}, 'Import photos from PC'), h('small', {}, `${photoCount()} unit photos on this phone`))),
     h('a', { class: 'list-item', href: '#/library/core' }, h('div', { class: 'li-badge core' }, 'C'), h('div', { class: 'li-main' }, h('b', {}, 'Core Stratagems'), h('small', {}, idx.coreStratagems.length + ' stratagems'))),
     idx.factions.filter(f => f.units).map(f => h('a', { class: 'list-item', href: '#/library/' + f.id },
       h('div', { class: 'li-badge' }, initials(f.name)), h('div', { class: 'li-main' }, h('b', {}, f.name), h('small', {}, `${f.units} units · ${f.detachments} detachments`)), h('span', { class: 'chev' }, '›')))));
@@ -370,4 +371,4 @@ async function route() {
   }
 }
 window.addEventListener('hashchange', route);
-route();
+loadPhotos().then(route);
