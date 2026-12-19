@@ -4,7 +4,7 @@ import { planAttack, unitDefence, allocate, parseDice, saveText, ABILITY_TEXT } 
 
 const d3 = f => Math.ceil(f / 2);
 
-export function attackWizard({ unit, weapon, profile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by }) {
+export function attackWizard({ unit, weapon, profile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by, ask, opponentName = 'Your opponent' }) {
   const melee = weapon.type === 'Melee';
   const opts = {
     count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
@@ -12,7 +12,9 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
   };
   let def = unitDefence(target, targetState);
   const alloc = packets => allocate(targetState.models, packets, { precision: opts.precision });
-  const s = sheet(`${weapon.name}${weapon.profiles.length > 1 ? ' – ' + profile.name : ''}`, { full: true });
+  let pending = null;   // roll the opponent is making on their phone
+  const cancelPending = () => { if (pending) { pending.cancel(); pending = null; } };
+  const s = sheet(`${weapon.name}${weapon.profiles.length > 1 ? ' – ' + profile.name : ''}`, { full: true, onClose: () => cancelPending() });
   const r = {}; // results so far
   let plan;
   const history = [];
@@ -26,7 +28,19 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
       def.attached ? h('div', { class: 'atk-line' }, h('span', { class: 'atk-k gold-k' }, 'SAVES'), `Attacks go to: ${def.group}${def.otherGroup ? ` · then ${def.otherGroup.name} (Sv${def.otherGroup.Sv}+${def.otherGroup.inv ? ' ' + def.otherGroup.inv + '++' : ''})` : ''}`) : null);
   };
   const go = (fn) => { history.push(fn); fn(); };
-  const back = () => { history.pop(); const f = history[history.length - 1]; f ? f() : s.close(); };
+  const back = () => { cancelPending(); history.pop(); const f = history[history.length - 1]; f ? f() : s.close(); };
+  /** Ask the opponent to roll on their phone; shows a waiting screen with a fallback to enter it here. */
+  function remoteRoll(kind, payload, title, onAnswer, manual) {
+    cancelPending();
+    const req = ask(kind, payload);
+    pending = req;
+    frame(title,
+      h('div', { class: 'waiting-roll' }, h('div', { class: 'spinner dark' }),
+        h('p', {}, h('b', {}, opponentName), kind === 'save' ? ` is rolling ${payload.n} save${payload.n > 1 ? 's' : ''} (${payload.need}+) on their phone…` : ` is rolling ${payload.n} Feel No Pain dice (${payload.need}+) on their phone…`)),
+      h('div', { class: 'row gap nav' }, h('button', { class: 'btn ghost', onclick: back }, '‹ Back'),
+        h('button', { class: 'btn ghost grow', onclick: () => { cancelPending(); manual(); } }, 'Enter it on this phone instead')));
+    req.promise.then(n => { if (pending !== req) return; pending = null; onAnswer(n); });
+  }
   const frame = (title, ...content) => {
     clear(s.body).append(header(), h('div', { class: 'pad' }, h('div', { class: 'step-title' }, title), ...content));
   };
@@ -201,14 +215,22 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
       return;
     }
     const need = plan.saveNeed;
+    const saveNote = plan.usesInv ? `Invulnerable save ${def.inv}+ (better than armour ${def.Sv}+ with AP ${plan.AP}).` : `Armour ${def.Sv}+ with AP ${plan.AP}${def.inv ? `; invulnerable ${def.inv}+ is not better` : ''}.`;
+    const groupNote = def.otherGroup ? (() => { const o = def.otherGroup; const n2 = Math.min(o.Sv ? o.Sv - plan.AP : 7, o.inv || 7); return `Attached unit: these saves are for ${def.group}. If they are all destroyed, roll the remaining saves for ${o.name} on ${n2 > 6 ? 'no save' : n2 + '+'}${o.inv && o.inv <= (o.Sv - plan.AP) ? ' (invulnerable)' : ''}.`; })() : '';
+    if (ask && !r.manualSave) {
+      return remoteRoll('save', {
+        n: r.saves, need, attacker: by ? `${unit.name} (${by})` : unit.name, target: target.name, weapon: weapon.name + (weapon.profiles.length > 1 ? ` – ${profile.name}` : ''),
+        notes: [saveNote, r.devWounds ? `Plus ${r.devWounds} Devastating Wound(s) — mortal wounds, no save.` : ''].filter(Boolean), banner: groupNote,
+      }, 'Opponent saves', n => { r.failed = Math.min(n, r.saves); toDamage(); }, () => { r.manualSave = true; saveStep(); });
+    }
     const out = h('div', { class: 'tally' });
     const pad = dicePad({ selectable: f => f < need || f === 1, label: f => (f < need || f === 1) ? 'fail' : 'saved', onChange: () => upd() });
     const upd = () => { out.textContent = `Failed saves entered: ${pad.total()} of ${r.saves}`; };
     upd();
     frame('Opponent saves',
       h('div', { class: 'roll-call' }, h('span', {}, 'Opponent rolls '), h('span', { class: 'big-n' }, r.saves), h('span', {}, ' dice · save on '), h('span', { class: 'big-n' }, need + '+')),
-      h('p', { class: 'muted' }, `${plan.usesInv ? `Invulnerable save ${def.inv}+ (better than armour ${def.Sv}+ with AP ${plan.AP}).` : `Armour ${def.Sv}+ with AP ${plan.AP}${def.inv ? `; invulnerable ${def.inv}+ is not better` : ''}.`} Tap the dice that FAILED.`),
-      def.otherGroup ? (() => { const o = def.otherGroup; const need = Math.min(o.Sv ? o.Sv - plan.AP : 7, o.inv || 7); return h('p', { class: 'banner' }, `Attached unit: these saves are for ${def.group}. If they are all destroyed, roll the remaining saves for ${o.name} on ${need > 6 ? 'no save' : need + '+'}${o.inv && o.inv <= (o.Sv - plan.AP) ? ' (invulnerable)' : ''}.`); })() : null,
+      h('p', { class: 'muted' }, `${saveNote} Tap the dice that FAILED.`),
+      groupNote ? h('p', { class: 'banner' }, groupNote) : null,
       r.devWounds ? h('p', { class: 'banner' }, `${r.devWounds} Devastating Wound(s): ${r.devWounds} × D${profile.D} mortal wounds — no save.`) : null,
       pad.el, out,
       nav('Damage ›', () => { r.failed = pad.total(); toDamage(); }));
@@ -245,6 +267,10 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
   function fnpStep() {
     const all = [...r.packets, ...r.devPackets];
     const dealt = alloc(all).dealt;
+    if (ask && !r.manualFnp) {
+      return remoteRoll('fnp', { n: dealt, need: def.fnp, attacker: by ? `${unit.name} (${by})` : unit.name, target: target.name, weapon: weapon.name,
+        notes: ['One die per wound your unit would lose.'] }, 'Feel No Pain', n => { r.fnpSaved = Math.min(n, dealt); go(result); }, () => { r.manualFnp = true; fnpStep(); });
+    }
     const out = h('div', { class: 'tally' });
     const pad = dicePad({ selectable: f => f >= def.fnp, label: f => f >= def.fnp ? 'ignored' : 'lost', onChange: () => upd() });
     const upd = () => { out.textContent = `Wounds ignored: ${pad.total()} of ${dealt}`; };
@@ -281,13 +307,14 @@ export function attackWizard({ unit, weapon, profile, target, targetState, attac
           plan.precision ? 'PRECISION: you may allocate these attacks to a visible CHARACTER in the target.' : null,
           'The defender chooses which models are removed — adjust individual models in the unit if needed.',
         ].filter(Boolean))),
-      h('div', { class: 'row gap nav' }, h('button', { class: 'btn ghost', onclick: back }, '‹ Back'),
-        h('button', {
-          class: 'btn grow', onclick: async () => {
-            await apply({ unit, weapon, profile, target, newTargetModels: res.models, summary, oneShot: plan.oneShot, key });
-            s.close(); toast(aliveAfter ? `${res.dealt} damage applied` : `${target.name} destroyed!`);
-          },
-        }, 'Apply to game ✓')));
+      h('div', { class: 'row gap nav' },
+        h('div', { class: 'applied' }, '✓ Applied to the game'),
+        h('button', { class: 'btn grow', onclick: () => s.close() }, 'Done')));
+    if (!r.applied) {
+      r.applied = true;
+      apply({ unit, weapon, profile, target, newTargetModels: res.models, summary, oneShot: plan.oneShot, key })
+        .then(() => toast(aliveAfter ? `${res.dealt} damage applied` : `${target.name} destroyed!`));
+    }
   }
 
   go(setup);

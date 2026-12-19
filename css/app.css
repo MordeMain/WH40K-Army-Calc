@@ -321,3 +321,18 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .gear-note { font-size: 11px; color: var(--muted); font-weight: 600; }
 .gear-note.why { color: #9a6b00; }
 .gear-row.locked .gear-name { color: #8a9796; }
+
+/* ---------- next phase / remote rolls ---------- */
+.end-btn.next { flex-direction: column; gap: 0; line-height: 1.05; padding: 6px 10px; }
+.end-btn.next small { font-size: 10px; font-weight: 700; opacity: .8; }
+.waiting-roll { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 30px 10px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.spinner.dark { border-color: rgba(31,50,54,.15); border-top-color: var(--gold); }
+.applied { display: flex; align-items: center; font-weight: 800; color: var(--green); padding: 0 6px; }
+.def-from { background: #6b3a35; color: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+
+/* ---------- iPhone / iOS Safari ---------- */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+button, a, .die, .tile, .chip, .step-btn { touch-action: manipulation; }          /* no double-tap zoom while tapping dice */
+.dice-pad, .die, .tile, .step-btn, .abox { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }  /* hold-to-remove without the iOS callout */
+.input, select.input, textarea.input { font-size: 16px; }                          /* iOS zooms into smaller inputs */
+@supports (height: 100dvh) { html, body, #app { height: 100dvh; } }                /* Safari's moving toolbar */

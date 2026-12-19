@@ -1,4 +1,4 @@
-import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, initials, statBoxes } from './ui.js';
+import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, initials, statBoxes, dicePad } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
@@ -162,6 +162,51 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return upd;
   }
   const refreshOpenSheet = () => openSheetRefresh && openSheetRefresh();
+  // Photo for a unit: the one sent with its army, otherwise this phone's own photo of that datasheet.
+  const photoOf = m => m.photo || getPhoto(m.data?.id);
+  const nextPhase = () => PHASES[PHASES.findIndex(p => p[0] === phase()) + 1];
+
+  // ---- rolls the opponent makes on their own phone (saves, Feel No Pain) ----
+  const waiting = new Map();   // request id -> resolve
+  const shownReqs = new Map(); // request id -> open sheet (defender side)
+  function ask(kind, payload) {
+    const id = 'r' + Date.now() + Math.floor(Math.random() * 1000);
+    room.update({ [`req/${id}`]: { to: opp, from: me, kind, t: Date.now(), ...payload } });
+    return { id, promise: new Promise(res => waiting.set(id, res)), cancel: () => { waiting.delete(id); room.update({ [`req/${id}`]: null }); } };
+  }
+  function handleRequests() {
+    const reqs = st?.req || {};
+    for (const [id, res] of waiting) {
+      const q = reqs[id];
+      if (q && q.answer != null) { waiting.delete(id); room.update({ [`req/${id}`]: null }); res(q.answer); }
+    }
+    for (const [id, sh] of shownReqs) if (!reqs[id] || reqs[id].answer != null) { sh.el.remove(); shownReqs.delete(id); }
+    for (const [id, q] of Object.entries(reqs)) if (q.to === me && q.answer == null && !shownReqs.has(id)) shownReqs.set(id, defenderRoll(id, q));
+  }
+  function defenderRoll(id, q) {
+    const save = q.kind === 'save';
+    const s = sheet(save ? 'Roll your saves' : 'Roll Feel No Pain');
+    const fails = f => (save ? f < q.need || f === 1 : f >= q.need);
+    const out = h('div', { class: 'tally' });
+    const pad = dicePad({ selectable: fails, label: f => (save ? (fails(f) ? 'fail' : 'saved') : (fails(f) ? 'ignored' : 'lost')), onChange: () => upd() });
+    const btn = h('button', { class: 'btn big', onclick: () => { room.update({ [`req/${id}/answer`]: pad.total() }); s.close(); shownReqs.delete(id); toast('Sent to your opponent'); } });
+    const upd = () => { out.textContent = save ? `Failed saves: ${pad.total()} of ${q.n}` : `Wounds ignored: ${pad.total()} of ${q.n}`; btn.textContent = save ? `Done — ${pad.total()} failed` : `Done — ${pad.total()} ignored`; };
+    upd();
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'def-from' }, h('b', {}, q.attacker), ` attacks your `, h('b', {}, q.target), q.weapon ? ` with ${q.weapon}` : ''),
+      h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, q.n), h('span', {}, save ? ' dice · save on ' : ' dice · ignore on '), h('span', { class: 'big-n' }, q.need + '+')),
+      (q.notes || []).map(n => h('p', { class: 'muted' }, n)),
+      q.banner ? h('p', { class: 'banner' }, q.banner) : null,
+      h('p', { class: 'muted' }, save ? 'Tap the dice that FAILED (hold to remove one). Saved dice are greyed out.' : 'Tap the dice that PASSED (hold to remove one).'),
+      pad.el, out, btn));
+    return s;
+  }
+
+  async function endGame() {
+    if (!await confirmBox('End this game for both players and go back to the main page?', 'End game')) return;
+    await room.update({ status: 'ended', endedBy: st.players[me]?.name || 'A player' });
+    setTimeout(() => room.set(null), 4000);   // remove the room once the other phone has seen it
+  }
 
   function leave() {
     sessionStorage.removeItem(SESSION);
@@ -174,6 +219,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       return;
     }
     if (st.status === 'waiting') return renderWaiting();
+    if (st.status === 'ended') {
+      document.querySelectorAll('.sheet-wrap').forEach(w => w.remove());
+      toast(`${st.endedBy || 'A player'} ended the game`, 3000);
+      return leave();
+    }
     renderGame();
   }
 
@@ -201,7 +251,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const mem = membersOf(u);
     const leaders = mem.slice(1);
     return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
-      h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, mem[0].photo)),
+      h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, photoOf(mem[0]))),
       h('div', { class: 'tile-name' }, mem[0].name),
       leaders.length ? h('div', { class: 'tile-lead' }, '★ ' + leaders.map(l => l.name).join(', ')) : null,
       h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
@@ -224,7 +274,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'mid-row' },
           h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Stratagems', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
           h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : 'OPPONENT\'S TURN')),
-          myTurn() ? h('button', { class: 'btn end-btn', onclick: endTurn }, 'END TURN') : h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')),
+          !myTurn() ? h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')
+            : nextPhase() ? h('button', { class: 'btn end-btn next', onclick: () => room.update({ 'turn/phase': nextPhase()[0] }) }, h('span', {}, 'NEXT PHASE'), h('small', {}, '→ ' + nextPhase()[1]))
+            : h('button', { class: 'btn end-btn', onclick: endTurn }, 'END TURN')),
         myTurn() ? h('button', { class: 'menu-link', onclick: gameMenu }, 'Game menu · log · CP') : null),
       h('section', { class: 'half theirs' },
         h('div', { class: 'half-head' }, h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(opp) + ' CP')),
@@ -252,6 +304,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const s = sheet('Game ' + code, { full: true });
     const logs = Object.values(st.log || {}).sort((a, b) => b.t - a.t);
     s.body.append(h('div', { class: 'pad' },
+      h('button', { class: 'btn danger', style: { width: '100%', marginBottom: '6px' }, onclick: () => { s.close(); endGame(); } }, 'End game'),
       h('div', { class: 'field' }, h('label', {}, 'Your CP (manual adjust)'), stepper(cp(me), { min: 0, max: 99, onChange: v => room.update({ [`players/${me}/cp`]: v }) })),
       st.turn.round === 1 && st.turn.phase === 'command' ? h('button', {
         class: 'btn ghost', onclick: async () => { s.close(); await room.update({ 'turn/active': opp, 'turn/first': opp, ...log(`${st.players[opp].name} takes the first turn.`) }); },
@@ -260,7 +313,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       logs.length ? logs.map(l => h('div', { class: 'log' }, h('small', {}, new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), ' ', l.text)) : h('p', { class: 'muted' }, 'Nothing yet.'),
       h('div', { class: 'ds-sec' }, 'YOUR DETACHMENT RULES'),
       (armies[me]?.detachments || []).map(d => h('div', {}, h('b', {}, d.name), d.rules.map(r => h('div', { class: 'ab' }, h('b', {}, r.name + ': '), h('span', { html: r.desc }))))),
-      h('button', { class: 'btn danger', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Leave this game? You can rejoin with the code ' + code + '.', 'Leave')) { s.close(); leave(); } } }, 'Leave game')));
+      h('button', { class: 'btn ghost', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Leave this game? You can rejoin with the code ' + code + '.', 'Leave')) { s.close(); leave(); } } }, 'Leave for now (rejoin later)')));
   }
 
   // ---- stratagems ----
@@ -407,8 +460,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const hl = [];
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
-      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ...extra }); } },
-        h('div', { class: 'li-badge theirs' }, avatar(t.data.name, membersOf(t)[0].photo)),
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent', ...extra }); } },
+        h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
           hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
@@ -431,6 +484,6 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     });
   }
 
-  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); });
+  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); });
   setCleanup(() => { unsub && unsub(); room.close(); });
 }
