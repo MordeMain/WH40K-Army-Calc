@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems,
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft,
   stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
@@ -613,17 +613,20 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('input', { type: 'range', min: 1, max: 72, value: view.dist, disabled: s.engaged ? true : null, oninput: e => { view.dist = +e.target.value; distOut.textContent = view.dist + '"'; }, onchange: () => draw() }),
         h('div', { class: 'chips tight' }, [3, 6, 9, 12, 18, 24, 36, 48].map(d => h('button', { class: 'chip' + (view.dist === d ? ' on' : ''), disabled: s.engaged ? true : null, onclick: () => { view.dist = d; draw(); } }, d + '"'))));
       const alive = s.models.filter(m => m.w > 0).length;
+      // weapons left depend on the models still alive in each part of the unit
+      const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0)));
       const weaponBoxes = (type) => mem.flatMap((x, mi) => x.data.weapons.filter(w => (type === 'Melee') === (w.type === 'Melee'))
         .filter(w => (x.wargear[w.name] ?? 0) > 0)
         .map(w => {
-          const count = x.wargear[w.name];
+          const full = x.wargear[w.name];
+          const count = left[mi][w.name] ?? full;
           const key = `${mi}:${w.name}`;
           const used = (type === 'Melee' ? s.struck : s.fired)?.includes(key);
-          const results = w.profiles.map(p => canUse(w, p, { ...ctxBase, shot: used, fought: used, weaponKey: key }));
+          const results = w.profiles.map(p => (count > 0 ? canUse(w, p, { ...ctxBase, shot: used, fought: used, weaponKey: key }) : { ok: false, reason: 'No models left with this weapon' }));
           const ok = results.some(r => r.ok);
           const reason = used ? (type === 'Melee' ? 'Already fought with this weapon this turn' : 'Already fired this turn') : results.find(r => !r.ok)?.reason;
           return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => pickProfile(u, w, results, ok ? null : reason, { key, count, isMV, by: mem.length > 1 ? x.name : '' }) },
-            h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count)),
+            h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count, count < full ? h('small', { class: 'of' }, ` of ${full}`) : null)),
             w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
             ok ? null : h('div', { class: 'why' }, reason));
         }));

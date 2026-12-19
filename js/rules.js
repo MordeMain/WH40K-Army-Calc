@@ -285,8 +285,9 @@ export function defaultSize(unit) {
 }
 
 /** Starting loadout counts from the datasheet's "X is equipped with:" text. */
-export function defaultWargear(unit, size) {
-  const models = buildModels(unit, size);
+export function defaultWargear(unit, size, modelList = null) {
+  const models = modelList || buildModels(unit, size);   // modelList: e.g. only the models still alive
+  if (modelList) size = modelList.length;
   const res = {};
   const look = weaponLookup(unit);
   const byName = { get: n => look(n) };
@@ -299,7 +300,7 @@ export function defaultWargear(unit, size) {
     else if ((m = /every (.+?) (?:is|are) equipped/.exec(head))) {
       const who = m[1].replace(/s$/, '');
       const sing = x => x.toLowerCase().replace(/s$/, '');
-      n = models.filter(x => sing(x.name) === sing(who)).length || models.filter(x => x.name.toLowerCase().includes(who)).length || 1;
+      n = models.filter(x => sing(x.name) === sing(who)).length || models.filter(x => x.name.toLowerCase().includes(who)).length || (modelList ? 0 : 1);
     }
     const items = rest.replace(/<[^>]*>/g, ' ').split(/;|\.\s|\.$/);
     for (const it of items) {
@@ -763,4 +764,32 @@ export function usableAbilities(unit, wargearCounts = {}) {
       return { name: a.name, desc: a.desc, wargear: items.includes(a.name), once, targetFriendly: tgt ? tgt[1].trim().split(/\s*\/\s*|\s+or\s+/i).filter(Boolean) : null,
         effects: parseEffects(t), duration: effectDuration(t), heals: /resurrect|reanimation protocols|return .* destroyed|regains? up to|heal/i.test(t) };
     });
+}
+
+/**
+ * Weapons a damaged unit can still use. Wargear is tracked per unit, so we assume casualties are
+ * taken from models with the standard loadout first: special weapons (options that replace a default
+ * weapon) are kept while there are models to carry them, and the default weapon drops to fit.
+ * Weapons every model carries simply follow the number of models alive.
+ */
+export function wargearLeft(unit, size, wargear, aliveModels) {
+  const out = {};
+  const alive = Array.isArray(aliveModels) ? aliveModels.length : aliveModels;
+  if (alive <= 0) { for (const k of Object.keys(wargear || {})) out[k] = 0; return out; }
+  const W = wargearRules(unit, size);
+  // starting loadout of just the surviving models (by model type: Nob vs Boy, Sergeant vs trooper)
+  const aliveDefaults = Array.isArray(aliveModels) ? defaultWargear(unit, alive, aliveModels) : null;
+  const groups = {};   // default weapon -> weapons that replace it
+  for (const o of W.options) for (const r of o.replaces) for (const c of o.choices) for (const x of c) (groups[r.w] ||= new Set()).add(x.w);
+  for (const [k, n] of Object.entries(wargear || {})) {
+    const cap = aliveDefaults && k in W.defaults ? (aliveDefaults[k] ?? 0) : alive;
+    out[k] = Math.min(n || 0, cap);
+  }
+  for (const [base, reps] of Object.entries(groups)) {
+    if (!(base in out)) continue;
+    const special = [...reps].reduce((s, w) => s + (out[w] || 0), 0);
+    const room = aliveDefaults ? (aliveDefaults[base] ?? alive) : alive;
+    out[base] = Math.min(wargear[base] || 0, Math.max(0, room - special));
+  }
+  return out;
 }
