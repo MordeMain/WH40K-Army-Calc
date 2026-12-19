@@ -24,6 +24,7 @@ except ImportError:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, 'data')
 SIZE = 320
+APP_DEFAULT_PC = 'http://192.168.0.12:8791'   # keep in sync with DEFAULT_PC in js/photos.js
 APP_ORIGINS = ['https://mordemain.github.io', 'http://localhost', 'http://127.0.0.1']
 SKIP = re.compile(r'^(combat patrol|kill team|warhammer|spearhead|battlezone|battlefield|boarding)|upgrades|transfers|battleforce|starter set|getting started|\bheads\b', re.I)
 
@@ -277,6 +278,9 @@ def main():
     print('\nReady. On each phone (same Wi-Fi as this PC):')
     print('  WH40K Army Calc -> Download photos (home screen)')
     print(f'  Address: {addr}')
+    if addr != APP_DEFAULT_PC:
+        print(f'  NOTE: this PC\'s address changed (the app expects {APP_DEFAULT_PC}). If the phone can\'t connect,')
+        print(f'        type {addr} into the address box the app shows, then tap Try again.')
     print(f'  iPhone: if the transfer tab stays blank, open {addr} in Safari, tap DOWNLOAD PHOTO FILE,')
     print('  then in the app: Download photos -> Import photo file -> pick wh40k-photos.json from Files.')
     print(f'\nThe server stops by itself after {a.phones} phone(s). Press Ctrl+C to stop early.')

@@ -79,9 +79,9 @@ export function downloadPhotos(onDone) {
     window.addEventListener('message', onMsg);
     const w = window.open(`${a}/share.html?origin=${encodeURIComponent(location.origin)}`, 'wh40k-photos');
     if (!w) return fail('Your browser blocked the download tab. Allow pop-ups for this site, then try again.');
-    status.textContent = 'Connecting to your PC… a tab opens; come back here when it says the photos are saved.';
+    status.textContent = `Connecting to your PC at ${a}… a tab opens; come back here when it says the photos are saved.`;
     clearTimeout(timer);
-    timer = setTimeout(() => { if (!heard) fail("Couldn't reach your PC."); }, 20000);
+    timer = setTimeout(() => { if (!heard) fail(`Couldn't reach your PC at ${a}. Its address may have changed — check what the script on the PC prints and type it below.`); }, 20000);
   }
   // iPhone fallback: a photo file saved from the PC page (Files app), no tab link needed
   const fileBtn = h('button', { class: 'btn ghost big', style: { marginTop: '10px' }, onclick: () => importFile() }, '⇪ Import photo file');
