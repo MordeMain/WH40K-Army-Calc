@@ -83,8 +83,35 @@ export function downloadPhotos(onDone) {
     clearTimeout(timer);
     timer = setTimeout(() => { if (!heard) fail("Couldn't reach your PC."); }, 20000);
   }
-  s.body.append(h('div', { class: 'pad' }, status, h('div', { class: 'dl-bar' }, bar), retry));
-  connect();
+  // iPhone fallback: a photo file saved from the PC page (Files app), no tab link needed
+  const fileBtn = h('button', { class: 'btn ghost big', style: { marginTop: '10px' }, onclick: () => importFile() }, '⇪ Import photo file');
+  function importFile() {
+    const input = h('input', { type: 'file', accept: '.json,application/json,application/octet-stream', style: { display: 'none' } });
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0]; input.remove();
+      if (!file) return;
+      status.textContent = 'Reading the photo file…';
+      try {
+        const data = JSON.parse(await file.text());
+        if (data.type !== 'wh40k-photos' || !Array.isArray(data.items)) throw new Error('bad file');
+        let n = 0, kept = 0;
+        for (const it of data.items) for (const id of it.ids) { if (own.has(id)) { kept++; continue; } setPhoto(id, it.data, { fromPC: true }); n++; }
+        bar.style.width = '100%';
+        status.textContent = `Done: ${n} unit photos saved on this phone${kept ? ` (${kept} kept your own photo)` : ''}.`;
+        setPrefs({ photosImported: true }); toast(`${n} photos imported`); onDone && onDone();
+        setTimeout(() => s.close(), 1800);
+      } catch { status.textContent = "That isn't the WH40K photo file (wh40k-photos.json)."; }
+    });
+    document.body.append(input);
+    input.click();
+  }
+  const standalone = window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  s.body.append(h('div', { class: 'pad' }, status, h('div', { class: 'dl-bar' }, bar), retry, fileBtn,
+    h('p', { class: 'muted small-note' }, `iPhone: if the transfer tab stays white, open ${getPrefs().photoPC || DEFAULT_PC} in Safari, tap Download photo file, then tap Import photo file here and pick wh40k-photos.json from Files → Downloads.`)));
+  if (standalone) {   // opened from the Home Screen: the transfer tab can't report back here, use the file
+    status.textContent = 'Opened from the Home Screen: get the photo file from your PC in Safari, then tap Import photo file.';
+    retry.style.display = '';
+  } else connect();
 }
 
 /** Content for a round/square badge: the photo if there is one, otherwise the initials. */

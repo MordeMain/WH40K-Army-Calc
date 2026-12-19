@@ -49,6 +49,9 @@ Your photos stay on your PC; they are never put in this repo or on the website.
    opens, sends the photos to the app and says when they're saved.
 3. After both phones have imported (`--phones 2` by default), the script stops and deletes its temporary files.
 
+**iPhone / Home Screen app:** if the transfer tab stays white, open the address in Safari, tap **Download photo file**,
+then in the app tap **Download photos → Import photo file** and pick `wh40k-photos.json` from Files → Downloads.
+
 Photos you add yourself on the phone (*+ Add photo*) are never replaced by an import.
 
 ## Updating the rules data

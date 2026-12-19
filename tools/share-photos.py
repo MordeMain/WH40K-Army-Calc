@@ -160,7 +160,7 @@ def lan_ip():
 
 SHARE_PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Photo transfer</title><style>body{font:16px -apple-system,Segoe UI,sans-serif;background:#1f3236;color:#fff;display:flex;flex-direction:column;
-align-items:center;justify-content:center;min-height:90vh;text-align:center;padding:20px}b{font-size:40px}.bar{width:80%;height:10px;background:#3c5559;border-radius:6px;overflow:hidden;margin:16px}
+align-items:center;justify-content:center;min-height:90vh;text-align:center;padding:20px}#n{font-size:40px;font-weight:700}p{font-size:17px;line-height:1.5}.bar{width:80%;height:10px;background:#3c5559;border-radius:6px;overflow:hidden;margin:16px}
 .bar span{display:block;height:100%;width:0;background:#c99a1e}</style></head><body><div id="t">Connecting…</div><div class="bar"><span id="p"></span></div><b id="n"></b>
 <script>
 const ALLOWED = __ORIGINS__;
@@ -171,7 +171,12 @@ const T = document.getElementById('t'), P = document.getElementById('p'), N = do
 function blobToData(b){return new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(b);});}
 (async () => {
   const app = window.opener || (window.parent !== window ? window.parent : null);
-  if (!app || !ok) { T.textContent = 'Open this from the app: Library → Import photos from PC.'; return; }
+  if (!app || !ok) {
+    P.parentNode.style.display = 'none';
+    T.innerHTML = '<p>Tap the button to save the photo file, then in the app tap <b>Download photos</b> → <b>Import photo file</b> and pick <b>wh40k-photos.json</b> (Files → Downloads).</p>'
+      + '<a href="wh40k-photos.json" download="wh40k-photos.json" style="display:inline-block;margin-top:14px;background:#e1652c;color:#140803;padding:14px 22px;font-weight:700;text-decoration:none;letter-spacing:.1em">DOWNLOAD PHOTO FILE</a>';
+    return;
+  }
   const list = await fetch('manifest.json').then(r => r.json());
   T.textContent = 'Sending photos to the app…';
   let sent = 0;
@@ -213,6 +218,10 @@ def main():
     print('Shrinking photos…')
     files = make_thumbs(found, tmp)
     manifest = json.dumps(files).encode()
+    # one-file bundle for phones that can't link the transfer tab back to the app (iPhone, home-screen apps)
+    import base64
+    bundle = json.dumps({'type': 'wh40k-photos', 'v': 1, 'items': [
+        {'ids': f['ids'], 'data': 'data:image/jpeg;base64,' + base64.b64encode(open(os.path.join(tmp, f['f']), 'rb').read()).decode()} for f in files]}).encode()
     page = SHARE_PAGE.replace('__ORIGINS__', json.dumps(APP_ORIGINS)).encode()
     done = {'n': 0}
 
@@ -234,6 +243,19 @@ def main():
                 return self.send(200, page, 'text/html; charset=utf-8')
             if p == '/manifest.json':
                 return self.send(200, manifest, 'application/json')
+            if p == '/wh40k-photos.json':
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Disposition', 'attachment; filename="wh40k-photos.json"')
+                self.send_header('Content-Length', str(len(bundle)))
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(bundle)
+                done['n'] += 1
+                print(f'Photo file downloaded ({done["n"]} of {a.phones}).')
+                if done['n'] >= a.phones:
+                    threading.Thread(target=lambda: (__import__('time').sleep(3), srv.shutdown()), daemon=True).start()
+                return
             m = re.fullmatch(r'/img/(\d+\.jpg)', p)
             if m and os.path.exists(os.path.join(tmp, m.group(1))):
                 with open(os.path.join(tmp, m.group(1)), 'rb') as fh:
@@ -253,8 +275,10 @@ def main():
     srv = ThreadingHTTPServer(('0.0.0.0', a.port), H)
     addr = f'http://{lan_ip()}:{a.port}'
     print('\nReady. On each phone (same Wi-Fi as this PC):')
-    print('  WH40K Army Calc -> Library -> Import photos from PC')
+    print('  WH40K Army Calc -> Download photos (home screen)')
     print(f'  Address: {addr}')
+    print(f'  iPhone: if the transfer tab stays blank, open {addr} in Safari, tap DOWNLOAD PHOTO FILE,')
+    print('  then in the app: Download photos -> Import photo file -> pick wh40k-photos.json from Files.')
     print(f'\nThe server stops by itself after {a.phones} phone(s). Press Ctrl+C to stop early.')
     print('If Windows asks, allow Python on Private networks.')
     try:
