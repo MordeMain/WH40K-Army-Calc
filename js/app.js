@@ -1,7 +1,7 @@
 import { h, clear, sheet, toast, confirmBox, promptBox, datasheet, stratCard, stepper, initials } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
-import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule } from './rules.js';
+import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule, wargearItems } from './rules.js';
 import { playScreen } from './play.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
@@ -119,6 +119,11 @@ async function libraryUnit(fid, id) {
 }
 
 // ---------------- ARMIES ----------------
+/** An army's picture: its Warlord's photo, otherwise the faction's initials. */
+export function armyAvatar(a) {
+  const wl = a.units.find(u => u.uid === a.warlordUid);
+  return wl && getPhoto(wl.unitId) ? avatar(wl.name, getPhoto(wl.unitId)) : initials(a.factionName || '?');
+}
 export function armyPoints(a) { return (a.units || []).reduce((s, u) => s + (u.points || 0) + (u.enhancementCost || 0), 0); }
 
 async function armies() {
@@ -126,7 +131,7 @@ async function armies() {
   const list = getArmies();
   if (!list.length) main.append(h('div', { class: 'empty' }, h('p', {}, 'No armies yet.'), h('button', { class: 'btn', onclick: newArmy }, '+ New army')));
   main.append(h('div', { class: 'list' }, list.map(a => h('a', { class: 'list-item', href: '#/armies/' + a.id },
-    h('div', { class: 'li-badge' }, initials(a.factionName || '?')), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units · ${armyPoints(a)} pts`)), h('span', { class: 'chev' }, '›')))));
+    h('div', { class: 'li-badge' }, armyAvatar(a)), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units · ${armyPoints(a)} pts`)), h('span', { class: 'chev' }, '›')))));
 }
 
 async function newArmy() {
@@ -276,6 +281,16 @@ async function armyEditor(id) {
       const W = wargearRules(u, au.size);
       const counts = au.wargear || {};
       const bad = W.problems(counts);
+      function gearRow(name, sub, desc) {
+        const n = counts[name] || 0;
+        const add = W.canAdd(counts, name);
+        const mx = W.max(name);
+        const note = !add.ok ? add.reason : (Number.isFinite(mx) && mx > 0 ? `up to ${mx}` : '');
+        return h('div', { class: 'gear-row' + (!n && !add.ok ? ' locked' : '') },
+          h('div', { class: 'gear-name' }, name, sub ? h('small', {}, sub) : null, note ? h('div', { class: 'gear-note' + (add.ok ? '' : ' why') }, note) : null,
+            desc ? h('details', { class: 'gear-desc' }, h('summary', {}, 'What it does'), h('div', { html: desc })) : null),
+          stepper(n, { min: 0, max: 999, canInc: add.ok, onChange: v => { au.wargear = { ...counts, [name]: v }; save(); draw(); } }));
+      }
       body.append(
         photoField(u.id, u.name),
         h('div', { class: 'field' }, h('label', {}, 'Unit size / points'),
@@ -295,15 +310,12 @@ async function armyEditor(id) {
           bad.length ? h('div', { class: 'banner' }, `This loadout isn't allowed by the datasheet (${[...new Set(bad)].join(', ')}).`,
             h('button', { class: 'btn small', style: { marginTop: '8px' }, onclick: () => { au.wargear = defaultWargear(u, au.size); save(); draw(); } }, 'Reset to starting loadout')) : null,
           h('div', { class: 'hint' }, 'To take a special weapon, first unequip (−) the weapon it replaces.'),
-          u.weapons.map(w => {
-            const n = counts[w.name] || 0;
-            const add = W.canAdd(counts, w.name);
-            const mx = W.max(w.name);
-            const note = !add.ok ? add.reason : (Number.isFinite(mx) && mx > 0 ? `up to ${mx}` : '');
-            return h('div', { class: 'gear-row' + (!n && !add.ok ? ' locked' : '') },
-              h('div', { class: 'gear-name' }, w.name, h('small', {}, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`), note ? h('div', { class: 'gear-note' + (add.ok ? '' : ' why') }, note) : null),
-              stepper(n, { min: 0, max: 999, canInc: add.ok, onChange: v => { au.wargear = { ...counts, [w.name]: v }; save(); draw(); } }));
-          })),
+          u.weapons.map(w => gearRow(w.name, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`)),
+          // non-weapon wargear (resurrection orb, icons, banners…) that this unit's options allow
+          (() => {
+            const items = wargearItems(u).filter(i => W.max(i.name) > 0 || counts[i.name]);
+            return items.length ? [h('div', { class: 'gear-sub' }, 'OTHER WARGEAR'), items.map(i => gearRow(i.name, '', i.desc))] : null;
+          })()),
         attachField(),
         enhancementField(),
         h('div', { class: 'field' }, h('label', {}, 'Nickname (optional)'), h('input', { class: 'input', value: au.nick || '', placeholder: 'e.g. Squad Ardent', onchange: e => { au.nick = e.target.value.trim(); save(); } })),

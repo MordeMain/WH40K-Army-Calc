@@ -330,8 +330,24 @@ function weaponLookup(unit) {
     map.set(k.replace(/s$/, ''), w.name);
     if (!k.endsWith('s')) map.set(k + 's', w.name);
   }
-  return name => map.get(key(name).replace(/^\d+\s+/, '')) || null;
+  const items = wargearItems(unit);
+  return name => {
+    const k = key(name).replace(/^\d+\s+/, '');
+    if (map.has(k)) return map.get(k);
+    // non-weapon wargear (resurrection orb, icons, banners…): matched to the datasheet's Wargear abilities
+    if (k.length < 3) return null;
+    const it = items.find(i => { const n = key(i.name); return n === k || n.startsWith(k + ' ') || k.startsWith(n + ' ') || n === k.replace(/s$/, ''); });
+    return it ? it.name : null;
+  };
 }
+
+/** Non-weapon wargear a unit can carry, with its rules text (from the datasheet's Wargear abilities). */
+export function wargearItems(unit) {
+  const seen = new Set();
+  return unit.abilities.filter(a => a.type === 'Wargear').map(a => ({ name: a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), full: a.name, desc: a.desc }))
+    .filter(i => i.name && !seen.has(i.name.toLowerCase()) && seen.add(i.name.toLowerCase()));
+}
+export const isWeapon = (unit, name) => unit.weapons.some(w => w.name === name);
 
 /** "1 plasma pistol and 1 Astartes chainsword" -> [{w:'Plasma Pistol',n:1},{w:'Astartes Chainsword',n:1}] (weapons only). */
 const QTY = /^\s*(\d+|one|two|three|four|a|an)\s+/i;
@@ -352,7 +368,11 @@ export function parseWargearOptions(unit) {
     const items = [...raw.matchAll(/<li>([\s\S]*?)<\/li>/gi)].map(m => clean(m[1]));
     const text = clean(raw.replace(/<ul[\s\S]*$/i, ''));
     if (/^\*|^none\.?$/i.test(text)) continue;
-    const m = /^(.*?)\s+(?:can|must|may)\s+(.*)$/i.exec(text);
+    // "If this model is (not) equipped with a tachyon arrow, it can be equipped with 1 resurrection orb."
+    let cond = null, body = text;
+    const cm = /^if (?:this model|this unit|it|that model)(?:'s [\w\s-]+?)? is (not )?equipped with (?:a |an |1 )?(.+?),\s*(.*)$/i.exec(text);
+    if (cm && find(cm[2])) { cond = { w: find(cm[2]), not: !!cm[1] }; body = cm[3]; }
+    const m = /^(.*?)\s+(?:can|must|may)\s+(.*)$/i.exec(body);
     if (!m) continue;
     let who = m[1];
     const rest = m[2];
@@ -383,7 +403,7 @@ export function parseWargearOptions(unit) {
     const upTo = /up to (\w+) of the following/i.exec(rest);
     const starred = /\*/.test(raw.replace(/<li>[\s\S]*?<\/li>/gi, '')) || /following\*/.test(raw);
     out.push({
-      text, who, replaces, choices, picks: upTo ? toNum(upTo[1]) : 1,
+      text, who, replaces, choices, cond, picks: upTo ? toNum(upTo[1]) : 1,
       dup: (footDup && starred) || /duplicates are not allowed|same weapon more than once/i.test(text),
       twiceAt: footDup && starred && footTwiceAt ? +footTwiceAt : 0,
     });
@@ -405,7 +425,7 @@ function capFor(who, size, models) {
   let m;
   if ((m = /^if this unit contains (\d+)(?: or more)? models?,?\s*(.*)$/i.exec(w))) return size >= +m[1] ? capFor(m[2], size, models) : 0;
   if ((m = /^for every (\d+) models in (?:this|the) unit,?\s*(?:up to\s+)?(\w+)/i.exec(w))) return Math.floor(size / +m[1]) * toNum(m[2]);
-  if (/^this (model|unit)/i.test(w)) return 1;
+  if (/^(this (model|unit)|it)$/i.test(w) || /^this (model|unit)/i.test(w)) return 1;
   if ((m = /^any number of (.+)$/i.exec(w))) return /this model/i.test(m[1]) ? 99 : named(m[1]);
   if ((m = /^(?:each|every) (.+)$/i.exec(w))) return named(m[1]);
   if ((m = /^up to (\d+|one|two|three|four|five) (.+)$/i.exec(w))) return Math.min(toNum(m[1]), named(m[2]) || toNum(m[1]));
@@ -451,6 +471,7 @@ export function wargearRules(unit, size) {
         const o = opts[i];
         const choice = inChoice(o, w);
         if (!choice || left[i] <= 0) continue;
+        if (o.cond && ((counts[o.cond.w] || 0) > 0) === o.cond.not) continue;   // "if (not) equipped with X"
         if ((dupUsed[i].get(w) || 0) >= o.dupMax) continue;
         if (o.replaces.some(r => (slots[r.w] ?? 0) < r.n)) continue;
         left[i]--; o.replaces.forEach(r => { slots[r.w] -= r.n; });
@@ -468,6 +489,8 @@ export function wargearRules(unit, size) {
     if (n >= mx) return { ok: false, reason: mx ? `Max ${mx} for this unit` : 'Not an option for this unit size' };
     if (!unexplained({ ...counts, [w]: n + 1 }).length) return { ok: true };
     const reps = [...new Set(optsWith(w).flatMap(o => o.replaces.map(r => r.w)))];
+    const conds = optsWith(w).map(o => o.cond).filter(Boolean);
+    if (conds.length && conds.every(c => ((counts[c.w] || 0) > 0) === c.not)) return { ok: false, reason: conds[0].not ? `Only without a ${conds[0].w}` : `Needs a ${conds[0].w}` };
     if (D(w) && n < D(w)) return { ok: false, reason: 'Unequip a replacement weapon first' };
     if (reps.length && !unexplained({ ...counts, [w]: n + 1 }, true).length) return { ok: false, reason: `Unequip ${reps.map(r => 'a ' + r).join(' or ')} first` };
     const rivals = [...new Set(optsWith(w).flatMap(o => o.choices.flat().map(x => x.w)))].filter(x => x !== w && (counts[x] || 0) > D(x));

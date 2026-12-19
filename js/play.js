@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP } from './rules.js';
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
 
@@ -20,7 +20,7 @@ export async function playScreen({ shell, setCleanup }) {
   main.append(h('div', { class: 'sec-title' }, 'CHOOSE YOUR ARMY'));
   if (!armies.length) return main.append(h('div', { class: 'empty' }, h('p', {}, 'Build an army first.'), h('a', { class: 'btn', href: '#/armies' }, 'Go to Armies')));
   main.append(h('div', { class: 'list' }, armies.map(a => h('button', { class: 'list-item', onclick: () => chooseMode(a) },
-    h('div', { class: 'li-badge' }, initials(a.factionName)), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units`)), h('span', { class: 'chev' }, '›')))));
+    h('div', { class: 'li-badge' }, (() => { const wl = a.units.find(u => u.uid === a.warlordUid); return wl && getPhoto(wl.unitId) ? avatar(wl.name, getPhoto(wl.unitId)) : initials(a.factionName); })()), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units`)), h('span', { class: 'chev' }, '›')))));
 
   async function chooseMode(army) {
     if (!army.units.length) return toast('This army has no units');
@@ -472,7 +472,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
 
   function enhancements(u) {
-    return membersOf(u).filter(x => x.enhancement).map(x => h('div', { class: 'ab' }, h('b', {}, `★ ${x.enhancement.name} (${x.name}): `), h('span', { html: x.enhancement.desc })));
+    const mem = membersOf(u);
+    return [
+      ...mem.filter(x => x.enhancement).map(x => h('div', { class: 'ab' }, h('b', {}, `★ ${x.enhancement.name} (${x.name}): `), h('span', { html: x.enhancement.desc }))),
+      // equipped non-weapon wargear (resurrection orb, icons…) with its rules
+      ...mem.flatMap(x => wargearItems(x.data).filter(i => (x.wargear?.[i.name] || 0) > 0)
+        .map(i => h('div', { class: 'ab' }, h('b', {}, `⚙ ${i.full}${mem.length > 1 ? ' (' + x.name + ')' : ''}: `), h('span', { html: i.desc })))),
+    ];
   }
 
   function targetPicker(unit, w, p, extra) {
