@@ -772,7 +772,9 @@ export function usableAbilities(unit, wargearCounts = {}) {
  * weapon) are kept while there are models to carry them, and the default weapon drops to fit.
  * Weapons every model carries simply follow the number of models alive.
  */
-export function wargearLeft(unit, size, wargear, aliveModels) {
+export function wargearLeft(unit, size, wargear, aliveModels, lost = {}) {
+  // weapons the owner said were lost with their models come off first
+  wargear = Object.fromEntries(Object.entries(wargear || {}).map(([k, n]) => [k, Math.max(0, (n || 0) - (lost[k] || 0))]));
   const out = {};
   const alive = Array.isArray(aliveModels) ? aliveModels.length : aliveModels;
   if (alive <= 0) { for (const k of Object.keys(wargear || {})) out[k] = 0; return out; }
@@ -792,4 +794,44 @@ export function wargearLeft(unit, size, wargear, aliveModels) {
     out[base] = Math.min(wargear[base] || 0, Math.max(0, room - special));
   }
   return out;
+}
+
+/**
+ * Models in a unit that carry special weapons (wargear that isn't the starting loadout), grouped the
+ * way they're carried: everything one named model took ("The Sergeant…") is one model, a combined
+ * choice ("1 plasma pistol and 1 chainsword") is one model, "up to two of the following" is per model.
+ * Returns { carriers, groups: [{ key, weapons: [names], single }] } after subtracting lost weapons.
+ */
+export function specialCarriers(unit, size, wargear, lost = {}) {
+  const W = wargearRules(unit, size);
+  const left = Object.fromEntries(Object.entries(wargear || {}).map(([k, n]) => [k, Math.max(0, (n || 0) - (lost[k] || 0))]));
+  const groups = new Map();
+  for (const [w, n] of Object.entries(left)) {
+    if (!n || w in W.defaults) continue;
+    const i = W.options.findIndex(o => o.choices.some(c => c.some(x => x.w === w)));
+    if (i < 0) continue;
+    const o = W.options[i];
+    const single = o.cap <= (o.picks || 1) && /^(the |this model)/i.test(o.who);   // one named model takes it
+    const key = single ? 'model:' + o.who.toLowerCase() : 'opt:' + i;
+    if (!groups.has(key)) groups.set(key, { key, single, picks: o.picks || 1, weapons: new Map(), combos: o.choices.filter(c => c.length > 1) });
+    groups.get(key).weapons.set(w, n);
+  }
+  let carriers = 0;
+  const out = [];
+  for (const g of groups.values()) {
+    if (g.single) { carriers += 1; out.push({ key: g.key, single: true, weapons: [...g.weapons.keys()] }); continue; }
+    // combined choices count once; "up to N of the following" counts per model
+    let units = 0;
+    const seen = new Set();
+    for (const [w, n] of g.weapons) {
+      if (seen.has(w)) continue;
+      const combo = g.combos.find(c => c.some(x => x.w === w));
+      const ws = combo ? combo.map(x => x.w).filter(x => g.weapons.has(x)) : [w];
+      ws.forEach(x => seen.add(x));
+      units += Math.max(...ws.map(x => g.weapons.get(x)));
+      out.push({ key: g.key + ':' + w, single: false, weapons: ws });
+    }
+    carriers += Math.ceil(units / g.picks);
+  }
+  return { carriers, groups: out };
 }

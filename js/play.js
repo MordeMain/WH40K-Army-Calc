@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft,
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft, specialCarriers,
   stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
@@ -163,7 +163,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (bodyIdx.some(alive) || !mem.some((x, i) => x.role !== 'bodyguard' && alive(i))) return upd;
     const keys = (list, i) => (list || []).filter(k => k.startsWith(i + ':')).map(k => '0:' + k.slice(k.indexOf(':') + 1));
     const part = i => ({ ...ns, models: ns.models.filter(m => (m.m ?? 0) === i).map(m => ({ ...m, m: 0, char: false })),
-      fired: keys(ns.fired, i), struck: keys(ns.struck, i), oneShot: keys(ns.oneShot, i) });
+      fired: keys(ns.fired, i), struck: keys(ns.struck, i), oneShot: keys(ns.oneShot, i), lost: ns.lost?.[i] ? { 0: ns.lost[i] } : {} });
     Object.assign(upd, putUnit(r, pu.uid, part(0)), { [`players/${r}/splits/${pu.uid}`]: true });
     const names = [];
     mem.forEach((x, i) => { if (i > 0) { Object.assign(upd, putUnit(r, x.uid, part(i))); names.push(x.name); } });
@@ -291,6 +291,44 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       .filter(it => it.uid);
     const id = 'e' + Date.now() + Math.floor(Math.random() * 1000);
     return { [`effects/${id}`]: { name, by: me, until, set: stamp(), items, text: effectText, unit: friendly?.uid || enemy?.uid || null } };
+  }
+
+  // ---- special weapons lost with their models ----------------------------------------------
+  // Once the standard-loadout models are gone, the owner says which special weapon each removed model had.
+  let lossOpen = false;
+  const lossSkip = new Map();   // uid:mi -> models alive when "decide later" was tapped
+  function checkSpecialLosses() {
+    if (lossOpen || !st || st.status !== 'playing') return;
+    for (const u of unitList(me)) {
+      const s = unitState(me, u.uid);
+      if (!s) continue;
+      const mem = membersOf(u);
+      for (let mi = 0; mi < mem.length; mi++) {
+        const x = mem[mi];
+        const alive = s.models.filter(m => (m.m ?? 0) === mi && m.w > 0).length;
+        if (!alive) continue;
+        const lost = s.lost?.[mi] || {};
+        const c = specialCarriers(x.data, x.size, x.wargear, lost);
+        if (alive >= c.carriers || lossSkip.get(u.uid + ':' + mi) === alive) continue;
+        lossOpen = true;
+        const sh = sheet('Special weapon lost', { onClose: () => { lossOpen = false; lossSkip.set(u.uid + ':' + mi, alive); } });
+        const pick = async g => {
+          const left = wargearLeft(x.data, x.size, x.wargear, x.size, lost);   // what each group still has
+          const nl = { ...lost };
+          for (const w of g.weapons) nl[w] = (nl[w] || 0) + (g.single ? (left[w] || 0) : 1);
+          const cur = unitState(me, u.uid);
+          await room.update({ ...putUnit(me, u.uid, { ...cur, lost: { ...(cur.lost || {}), [mi]: nl } }), ...log(`${u.name}: the model with ${g.weapons.join(' + ')} was removed.`) });
+          lossOpen = false; sh.el.remove();
+          setTimeout(checkSpecialLosses, 50);   // more than one special model may have died
+        };
+        sh.body.append(h('div', { class: 'pad' },
+          h('p', {}, h('b', {}, x.name), ` has ${alive} model${alive > 1 ? 's' : ''} left but ${c.carriers} carry special weapons. Which model was removed?`),
+          h('div', { class: 'aboxes' }, c.groups.map(g => h('button', { class: 'abox', onclick: () => pick(g) },
+            h('div', { class: 'abox-top' }, h('b', {}, g.weapons.join(' + '))), h('div', { class: 'abox-prof' }, g.single ? 'one model carrying all of these' : 'one model with this weapon')))),
+          h('button', { class: 'btn ghost', style: { marginTop: '10px' }, onclick: () => sh.close() }, 'Decide later')));
+        return;
+      }
+    }
   }
 
   async function endGame() {
@@ -614,7 +652,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'chips tight' }, [3, 6, 9, 12, 18, 24, 36, 48].map(d => h('button', { class: 'chip' + (view.dist === d ? ' on' : ''), disabled: s.engaged ? true : null, onclick: () => { view.dist = d; draw(); } }, d + '"'))));
       const alive = s.models.filter(m => m.w > 0).length;
       // weapons left depend on the models still alive in each part of the unit
-      const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0)));
+      const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0), s.lost?.[mi] || {}));
       const weaponBoxes = (type) => mem.flatMap((x, mi) => x.data.weapons.filter(w => (type === 'Melee') === (w.type === 'Melee'))
         .filter(w => (x.wargear[w.name] ?? 0) > 0)
         .map(w => {
@@ -767,6 +805,6 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     });
   }
 
-  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); });
+  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); setTimeout(checkSpecialLosses, 300); });
   setCleanup(() => { unsub && unsub(); room.close(); });
 }
