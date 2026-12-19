@@ -12,7 +12,7 @@ const sum = (c, fn) => c.reduce((s, n, f) => s + (f && fn(f) ? n : 0), 0);
  * command:  { available, use } Command Re-roll for the attacker
  */
 export function attackWizard({ unit, weapon, profile: baseProfile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by, ask,
-  opponentName = 'Your opponent', effects = [], rerolls = [], command = null }) {
+  opponentName = 'Your opponent', effects = [], rerolls = [], command = null, targetTags = [], tagNotes = [] }) {
   const melee = weapon.type === 'Melee';
   const opts = {
     count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
@@ -56,6 +56,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
         if (m.wound) fx.wound += m.wound;
         if (m.ap) profile.AP = Math.min(0, (parseInt(profile.AP) || 0) + m.ap);   // "worsen the AP of that attack"
         if (m.cover) fx.cover = true;
+        if (m.t) def.T = Math.max(1, def.T + m.t);
         if (m.fnp) def.fnp = def.fnp ? Math.min(def.fnp, m.fnp) : m.fnp;
         if (m.inv) def.inv = def.inv ? Math.min(def.inv, m.inv) : m.inv;
         if (m.dmg) fx.dmg += m.dmg;
@@ -75,7 +76,8 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     compute();
     return h('div', { class: 'atk-head' },
       h('div', { class: 'atk-line' }, h('span', { class: 'atk-k' }, 'YOU'), `${by ? by + ': ' : ''}${opts.count}× ${weapon.name} · ${melee ? 'Melee' : profile.range + '"'} A${profile.A} ${profile.BS ? profile.BS + '+' : ''} S${profile.S} AP${profile.AP} D${profile.D}`),
-      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k theirs' }, 'TARGET'), `${target.name} · ${def.modelsAlive} models · T${def.T} Sv${def.Sv}+${def.inv ? ' ' + def.inv + '++' : ''} W${def.W}${def.fnp ? ' FNP' + def.fnp + '+' : ''}`),
+      h('div', { class: 'atk-line' }, h('span', { class: 'atk-k theirs' }, 'TARGET'), `${target.name} · ${def.modelsAlive} models · T${def.T} Sv${def.Sv}+${def.inv ? ' ' + def.inv + '++' : ''} W${def.W}${def.fnp ? ' FNP' + def.fnp + '+' : ''}`,
+        targetTags.map(t => h('span', { class: 'tag' }, t))),
       def.attached ? h('div', { class: 'atk-line' }, h('span', { class: 'atk-k gold-k' }, 'SAVES'), `Attacks go to: ${def.group}${def.otherGroup ? ` · then ${def.otherGroup.name} (Sv${def.otherGroup.Sv}+${def.otherGroup.inv ? ' ' + def.otherGroup.inv + '++' : ''})` : ''}`) : null);
   };
   const go = (fn) => { history.push(fn); fn(); };
@@ -129,6 +131,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
         plan.half ? ['Range', `Within half range (${dist}")`] : null,
       ]),
       notes([...plan.notes, ...plan.hitNotes, ...plan.wNotes, plan.dNote, ...fx.notes].filter(Boolean)),
+      tagNotes.length ? h('div', { class: 'banner' }, h('b', {}, 'Your abilities that depend on the target\'s status:'), notes(tagNotes)) : null,
       abilityHelp.length ? h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Weapon abilities explained')), notes(abilityHelp)) : null,
       plan.ab.notes ? notes(plan.ab.notes.map(n => 'Also: ' + n)) : null,
       nav(a.fixed != null ? `Roll ${a.fixed} attacks to hit ›` : 'Roll for number of attacks ›', () => {

@@ -337,7 +337,11 @@ function weaponLookup(unit) {
     // non-weapon wargear (resurrection orb, icons, banners…): matched to the datasheet's Wargear abilities
     if (k.length < 3) return null;
     const it = items.find(i => { const n = key(i.name); return n === k || n.startsWith(k + ' ') || k.startsWith(n + ' ') || n === k.replace(/s$/, ''); });
-    return it ? it.name : null;
+    if (it) return it.name;
+    // wargear that has no rules block of its own on this datasheet (e.g. T'au gun/shield/marker drones)
+    if (k.split(' ').length <= 4 && /\b(drones?|turret|icon|banner|standard|tome|vox-caster|simulacrum|beacon)\b/.test(k))
+      return k.replace(/s$/, '').replace(/\b\w/g, c => c.toUpperCase());
+    return null;
   };
 }
 
@@ -351,10 +355,11 @@ export const isWeapon = (unit, name) => unit.weapons.some(w => w.name === name);
 
 /** "1 plasma pistol and 1 Astartes chainsword" -> [{w:'Plasma Pistol',n:1},{w:'Astartes Chainsword',n:1}] (weapons only). */
 const QTY = /^\s*(\d+|one|two|three|four|a|an)\s+/i;
-function qty(t) { const m = QTY.exec(t); return { n: m ? toNum(m[1]) : 1, name: t.replace(QTY, '').replace(/[.;]\s*$/, '').trim() }; }
+function qty(t) { t = t.replace(/^\s*up to\s+/i, ''); const m = QTY.exec(t); return { n: m ? toNum(m[1]) : 1, name: t.replace(QTY, '').replace(/\(.*?\)/g, '').replace(/[.;]\s*$/, '').trim() }; }
 function choiceWeapons(text, find) {
   const whole = qty(text);
-  if (find(whole.name)) return [{ w: find(whole.name), n: whole.n }];   // e.g. "1 Knives and Fists"
+  const once = /cannot take duplicates of this/i.test(text);   // "(it cannot take duplicates of this piece of wargear)"
+  if (find(whole.name)) return [{ w: find(whole.name), n: whole.n, once }];   // e.g. "1 Knives and Fists"
   return text.split(/\s+and\s+|,\s*(?=\d)/).map(qty).map(x => ({ w: find(x.name), n: x.n })).filter(x => x.w);
 }
 
@@ -395,16 +400,16 @@ export function parseWargearOptions(unit) {
       const after = /(?:replaced with|equipped with|with)(?: (?:one|up to \w+) of the following[^:]*:)?\s*(.+)$/i.exec(rest);
       if (after) {
         const list = after[1].replace(/\(.*?\)/g, '').replace(/\.$/, '');
-        choices = /of the following/i.test(rest) ? list.split(/,\s*(?=\d)/).map(t => choiceWeapons(t, find)) : [choiceWeapons(list, find)];
+        choices = /of the following/i.test(rest) ? list.split(/,\s*(?=\d)|\s+(?=\d+\s+[a-z])/i).map(t => choiceWeapons(t, find)) : [choiceWeapons(list, find)];
       }
     }
     choices = choices.filter(c => c.length);
     if (!choices.length) continue;   // not about weapons (icons, tokens…)
-    const upTo = /up to (\w+) of the following/i.exec(rest);
+    const upTo = /up to (\w+) of the following/i.exec(rest);   // "up to 2 missile drones" is a quantity, read by qty()
     const starred = /\*/.test(raw.replace(/<li>[\s\S]*?<\/li>/gi, '')) || /following\*/.test(raw);
     out.push({
       text, who, replaces, choices, cond, picks: upTo ? toNum(upTo[1]) : 1,
-      dup: (footDup && starred) || /duplicates are not allowed|same weapon more than once/i.test(text),
+      dup: (footDup && starred) || /duplicates are not allowed|same weapon more than once|(?:but|and) cannot take duplicates|cannot take duplicate/i.test(text),
       twiceAt: footDup && starred && footTwiceAt ? +footTwiceAt : 0,
     });
   }
@@ -441,7 +446,9 @@ function capFor(who, size, models) {
 export function wargearRules(unit, size) {
   const models = buildModels(unit, size);
   const defaults = defaultWargear(unit, size);
-  const opts = parseWargearOptions(unit).map(o => ({ ...o, cap: capFor(o.who, size, models) * (o.picks || 1), dupMax: o.dup ? (o.twiceAt && size >= o.twiceAt ? 2 : 1) : Infinity }));
+  // "up to two of the following, but cannot take duplicates" is per model: each model can have one of each
+  const opts = parseWargearOptions(unit).map(o => { const per = capFor(o.who, size, models); return { ...o, cap: per * (o.picks || 1),
+    dupMax: o.dup ? ((o.picks || 1) > 1 ? per : (o.twiceAt && size >= o.twiceAt ? 2 : 1)) : Infinity }; });
   const D = w => defaults[w] || 0;
   const inChoice = (o, w) => o.choices.find(c => c.some(x => x.w === w));
   const optsWith = w => opts.filter(o => inChoice(o, w));
@@ -449,7 +456,7 @@ export function wargearRules(unit, size) {
   const free = w => !known.has(w);   // the datasheet text couldn't be read for this weapon: don't restrict it
   const max = w => {
     if (free(w)) return Infinity;
-    return D(w) + optsWith(w).reduce((s, o) => s + Math.min(o.cap, o.dupMax) * inChoice(o, w).find(x => x.w === w).n, 0);
+    return D(w) + optsWith(w).reduce((s, o) => { const c = inChoice(o, w).find(x => x.w === w); return s + Math.min(o.cap, c.once ? 1 : o.dupMax) * c.n; }, 0);
   };
   /** Weapons in these counts that the default loadout plus the options can't account for. */
   function unexplained(counts, ignoreSlots = false) {
@@ -472,7 +479,7 @@ export function wargearRules(unit, size) {
         const choice = inChoice(o, w);
         if (!choice || left[i] <= 0) continue;
         if (o.cond && ((counts[o.cond.w] || 0) > 0) === o.cond.not) continue;   // "if (not) equipped with X"
-        if ((dupUsed[i].get(w) || 0) >= o.dupMax) continue;
+        if ((dupUsed[i].get(w) || 0) >= (choice.find(x => x.w === w)?.once ? 1 : o.dupMax)) continue;
         if (o.replaces.some(r => (slots[r.w] ?? 0) < r.n)) continue;
         left[i]--; o.replaces.forEach(r => { slots[r.w] -= r.n; });
         dupUsed[i].set(w, (dupUsed[i].get(w) || 0) + 1);
@@ -496,7 +503,8 @@ export function wargearRules(unit, size) {
     const rivals = [...new Set(optsWith(w).flatMap(o => o.choices.flat().map(x => x.w)))].filter(x => x !== w && (counts[x] || 0) > D(x));
     return { ok: false, reason: rivals.length ? `Option already used (${rivals.join(', ')})` : 'No more of these allowed' };
   }
-  return { defaults, options: opts, max, canAdd, problems: counts => unexplained(counts) };
+  const items = [...new Set(opts.flatMap(o => o.choices.flat().map(x => x.w)).filter(w => !unit.weapons.some(x => x.name === w)))];
+  return { defaults, options: opts, max, canAdd, items, problems: counts => unexplained(counts) };
 }
 
 // ---- eligibility ------------------------------------------------------------
@@ -659,6 +667,7 @@ function sentenceMods(s) {
   if ((x = /(improve|worsen) the armour penetration characteristic of (?:that|those|the) attacks? by (\d|one)/i.exec(s))) m.ap = (x[1].toLowerCase() === 'improve' ? 1 : -1) * n(x[2]);
   if ((x = /add (\d|one) to the strength characteristic/i.exec(s))) m.s = n(x[1]);
   if (/subtract 1 from the damage characteristic/i.test(s)) m.dmg = -1;
+  if ((x = /(subtract|add) (\d|one) (?:from|to) the toughness characteristic/i.exec(s))) m.t = (x[1].toLowerCase() === 'add' ? 1 : -1) * n(x[2]);
   if ((x = /feel no pain (\d)\+/i.exec(s))) m.fnp = +x[1];
   if ((x = /(\d)\+ invulnerable save/i.exec(s))) m.inv = +x[1];
   if ((x = /unmodified hit roll of (\d)\+ scores a critical hit|critical hit on (?:an unmodified hit roll of )?(\d)\+/i.exec(s))) m.crit = +(x[1] || x[2]);
@@ -675,7 +684,7 @@ function sentenceMods(s) {
 }
 const MOD_TEXT = {
   hit: v => `${v > 0 ? '+' : '−'}1 to hit`, wound: v => `${v > 0 ? '+' : '−'}1 to wound`, ap: v => (v > 0 ? `AP improved by ${v}` : `AP worsened by ${-v}`),
-  s: v => `+${v} Strength`, dmg: () => '−1 Damage', fnp: v => `Feel No Pain ${v}+`, inv: v => `${v}+ invulnerable save`, crit: v => `critical hits on ${v}+`,
+  s: v => `+${v} Strength`, t: v => `${v > 0 ? '+' : '−'}${Math.abs(v)} Toughness`, dmg: () => '−1 Damage', fnp: v => `Feel No Pain ${v}+`, inv: v => `${v}+ invulnerable save`, crit: v => `critical hits on ${v}+`,
   lethal: () => '[LETHAL HITS]', sustained: v => `[SUSTAINED HITS ${v}]`, dev: () => '[DEVASTATING WOUNDS]', ignoresCover: () => '[IGNORES COVER]', lance: () => '[LANCE]',
   cover: () => 'benefit of cover', rrHit: v => (v === '1' ? 're-roll hit rolls of 1' : 're-roll hit rolls'), rrWound: v => (v === '1' ? 're-roll wound rolls of 1' : 're-roll wound rolls'),
   rrSave: v => (v === '1' ? 're-roll saves of 1' : 're-roll saves'),

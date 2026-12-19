@@ -235,7 +235,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const samePhase = x => !!x && x.round === st.turn.round && x.active === st.turn.active && x.phase === st.turn.phase;
   function effectLive(e) {
     const t = st.turn, sameTurn = t.round === e.set.round && t.active === e.set.active;
-    if (e.until === 'battle') return true;
+    if (e.until === 'battle' || e.until === 'removed') return true;
     if (e.until === 'turn') return sameTurn;
     if (e.until === 'nextCommand') return !(t.active === e.by && !sameTurn);   // until the user's next turn starts
     return sameTurn && t.phase === e.set.phase;                                // 'phase' (default)
@@ -249,6 +249,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     });
     return out;
   }
+  /** Status names (e.g. "Afflicted") currently on a unit from buffs/debuffs. */
+  const unitTags = (role, uid) => [...new Set(liveEffects().filter(([, e]) => e.tag && (e.items || []).some(it => it.role === role && it.uid === uid)).map(([, e]) => e.tag))];
   const unitHasEffects = (role, uid) => liveEffects().some(([, e]) => (e.items || []).some(it => it.role === role && it.uid === uid) || e.unit === uid);
   function pruneEffects() {
     if (!myTurn()) return;
@@ -334,7 +336,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const dead = !alive.length;
     const flags = [];
     if (s.engaged) flags.push(h('span', { class: 'flag eng' }, 'ENG'));
-    if (unitHasEffects(r, u.uid)) flags.push(h('span', { class: 'flag fx' }, 'FX'));
+    const tags = unitTags(r, u.uid);
+    if (tags.length) tags.slice(0, 2).forEach(t => flags.push(h('span', { class: 'flag fx' }, t.toUpperCase().slice(0, 10))));
+    else if (unitHasEffects(r, u.uid)) flags.push(h('span', { class: 'flag fx' }, 'FX'));
     if (s.fired?.length) flags.push(h('span', { class: 'flag' }, 'SHOT'));
     if (s.struck?.length) flags.push(h('span', { class: 'flag' }, 'FOUGHT'));
     if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
@@ -363,7 +367,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           onclick: () => room.update({ 'turn/phase': k }),
         }, l))),
         h('div', { class: 'mid-row' },
-          h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Stratagems', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
+          h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Strat', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
+          h('button', { class: 'btn fx-btn', onclick: () => buffSheet() }, '⚑ FX'),
           h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : 'OPPONENT\'S TURN')),
           !myTurn() ? h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')
             : nextPhase() ? h('button', { class: 'btn end-btn next', onclick: () => room.update({ 'turn/phase': nextPhase()[0] }) }, h('span', {}, 'NEXT PHASE'), h('small', {}, '→ ' + nextPhase()[1]))
@@ -424,6 +429,99 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       h('div', { class: 'ds-sec' }, 'YOUR DETACHMENT RULES'),
       (armies[me]?.detachments || []).map(d => h('div', {}, h('b', {}, d.name), d.rules.map(r => h('div', { class: 'ab' }, h('b', {}, r.name + ': '), h('span', { html: r.desc }))))),
       h('button', { class: 'btn ghost', style: { marginTop: '16px' }, onclick: async () => { if (await confirmBox('Leave this game? You can rejoin with the code ' + code + '.', 'Leave')) { s.close(); leave(); } } }, 'Leave for now (rejoin later)')));
+  }
+
+  // ---- buffs & debuffs (army rules, auras, statuses like Afflicted) ----------------------
+  const strip = t => (t || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  function buffSources() {
+    const seen = new Set(), out = [];
+    const add = (name, desc, from) => { const k = name.toLowerCase(); if (!desc || seen.has(k)) return; seen.add(k); out.push({ name, desc, from }); };
+    for (const u of unitList(me)) for (const m of membersOf(u)) for (const a of m.data.abilities) {
+      if (a.type === 'Faction') add(a.name, a.desc, 'Army rule');
+    }
+    for (const d of armies[me]?.detachments || []) for (const r of d.rules) add(r.name, r.desc, 'Detachment: ' + d.name);
+    for (const u of unitList(me)) for (const m of membersOf(u)) for (const a of m.data.abilities) {
+      const t = strip(a.desc);
+      if (a.type !== 'Core' && a.type !== 'Wargear' && (/aura/i.test(a.name) || /\b(friendly|enemy) [\w' -]*units? within\b/i.test(t))) add(a.name, a.desc, m.name);
+    }
+    return out;
+  }
+  function buffSheet() {
+    const s = sheet('Buffs & debuffs', { full: true });
+    const draw = () => {
+      const live = liveEffects();
+      const srcs = buffSources();
+      clear(s.body).append(h('div', { class: 'pad' },
+        h('p', { class: 'muted' }, 'Put an army rule, aura or status (e.g. Afflicted) on the units it affects. Attacks apply what the app can read, and the unit tiles show the status.'),
+        h('div', { class: 'ds-sec' }, `ACTIVE (${live.length})`),
+        live.length ? live.map(([id, e]) => h('div', { class: 'fx-row' },
+          h('div', { class: 'grow' }, h('b', {}, e.tag || e.name), h('small', { class: 'muted' }, ` · ${st.players[e.by]?.name} · ${({ phase: 'end of phase', turn: 'end of turn', nextCommand: 'their next turn', battle: 'end of battle', removed: 'until removed' })[e.until] || e.until}`),
+            h('div', { class: 'fx-units' }, (e.items || []).length ? [...new Set(e.items.map(it => unitList(it.role).find(u => u.uid === it.uid)?.name).filter(Boolean))].join(', ') + (e.items.some(it => Object.keys(it.mods || {}).length) ? ' — ' + [...new Set(e.items.map(it => modsText(it.mods)).filter(Boolean))].join(' · ') : '') : strip(e.text).slice(0, 120))),
+          h('button', { class: 'btn small ghost', onclick: async () => { await room.update({ [`effects/${id}`]: null, ...log(`${st.players[me].name} removed ${e.tag || e.name}.`) }); draw(); } }, 'Remove'))) : h('p', { class: 'muted' }, 'None right now.'),
+        h('div', { class: 'ds-sec' }, 'ADD FROM YOUR ARMY'),
+        h('div', { class: 'aboxes' }, srcs.map(src => h('button', { class: 'abox use-box', onclick: () => buffBuilder(src, draw) },
+          h('div', { class: 'abox-top' }, h('b', {}, src.name), h('span', { class: 'cnt' }, '+')), h('div', { class: 'abox-prof' }, src.from)))),
+        h('button', { class: 'btn ghost big', style: { marginTop: '10px' }, onclick: () => buffBuilder({ name: 'Custom effect', desc: '', from: 'custom' }, draw) }, '+ Custom buff / debuff')));
+    };
+    draw();
+  }
+  const QUICK = {
+    attacked: [['t', -1, '−1 Toughness'], ['hit', -1, '−1 to be hit'], ['wound', -1, '−1 to be wounded'], ['cover', true, 'Benefit of cover'], ['fnp', 6, 'Feel No Pain 6+'], ['fnp', 5, 'Feel No Pain 5+'], ['ap', -1, 'Worsen incoming AP by 1'], ['dmg', -1, '−1 Damage taken'], ['rrSave', '1', 'Re-roll saves of 1']],
+    attacking: [['hit', 1, '+1 to hit'], ['hit', -1, '−1 to hit'], ['wound', 1, '+1 to wound'], ['wound', -1, '−1 to wound'], ['ap', 1, 'Improve AP by 1'], ['s', 1, '+1 Strength'], ['lethal', true, '[Lethal Hits]'], ['sustained', '1', '[Sustained Hits 1]'], ['crit', 5, 'Critical hits on 5+'], ['rrHit', '1', 'Re-roll hit rolls of 1'], ['rrWound', '1', 'Re-roll wound rolls of 1']],
+  };
+  function buffBuilder(src, onDone) {
+    const text = strip(src.desc);
+    const status = (/\bit is ([A-Z][a-z]+)\b/.exec(text) || /\bare ([A-Z][a-z]+)\b \(see below\)/.exec(text) || [])[1];
+    const fx = parseEffects(text);
+    const st2 = {
+      tag: status || (src.from === 'custom' ? '' : src.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()),
+      side: /\benemy\b/i.test(text) || status ? opp : me,
+      until: status ? 'removed' : 'turn',
+      attacked: Object.assign({}, ...fx.filter(e => e.when === 'attacked').map(e => e.mods)),
+      attacking: Object.assign({}, ...fx.filter(e => e.when === 'attacking').map(e => e.mods)),
+      units: new Set(),
+    };
+    if (status) {   // a status like Afflicted: only its fixed part (−1 Toughness); options chosen before the battle (Plagues) are added with the switches
+      st2.attacked = /subtract 1 from the toughness/i.test(text) ? { t: -1 } : {};
+      st2.attacking = {};
+    }
+    const s = sheet(src.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), { full: true });
+    const draw = () => {
+      const chip = (when, [k, v, label]) => h('button', { class: 'chip' + (st2[when][k] === v ? ' on' : ''), onclick: () => { if (st2[when][k] === v) delete st2[when][k]; else st2[when][k] = v; draw(); } }, label);
+      const units = unitList(st2.side).filter(u => (unitState(st2.side, u.uid)?.models || []).some(m => m.w > 0));
+      clear(s.body).append(h('div', { class: 'pad' },
+        text ? h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Rules text')), h('div', { class: 'ab', html: src.desc })) : null,
+        h('div', { class: 'field' }, h('label', {}, 'Status name (shown on the units)'), h('input', { class: 'input', value: st2.tag, placeholder: 'e.g. Afflicted', oninput: e => { st2.tag = e.target.value; } })),
+        h('div', { class: 'field' }, h('label', {}, 'Affects'), h('div', { class: 'seg' },
+          h('button', { class: st2.side === opp ? 'on' : '', onclick: () => { st2.side = opp; st2.units.clear(); draw(); } }, 'Enemy units'),
+          h('button', { class: st2.side === me ? 'on' : '', onclick: () => { st2.side = me; st2.units.clear(); draw(); } }, 'Your units'))),
+        h('div', { class: 'field' }, h('label', {}, `Units (${st2.units.size} selected)`),
+          h('div', { class: 'chips' }, h('button', { class: 'chip', onclick: () => { units.forEach(u => st2.units.add(u.uid)); draw(); } }, 'Select all'), h('button', { class: 'chip', onclick: () => { st2.units.clear(); draw(); } }, 'None')),
+          h('div', { class: 'list unit-pick' }, units.map(u => h('label', { class: 'list-item check' },
+            h('input', { type: 'checkbox', checked: st2.units.has(u.uid), onchange: e => { e.target.checked ? st2.units.add(u.uid) : st2.units.delete(u.uid); draw(); } }),
+            h('div', { class: 'li-badge' + (st2.side === opp ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)))))),
+        h('div', { class: 'field' }, h('label', {}, 'When these units are attacked'), h('div', { class: 'chips' }, QUICK.attacked.map(q => chip('attacked', q)))),
+        h('div', { class: 'field' }, h('label', {}, 'When these units attack'), h('div', { class: 'chips' }, QUICK.attacking.map(q => chip('attacking', q)))),
+        h('div', { class: 'field' }, h('label', {}, 'Lasts'), h('div', { class: 'seg wrap' }, [['phase', 'Phase'], ['turn', 'Turn'], ['nextCommand', 'My next turn'], ['removed', 'Until removed']].map(([v, l]) =>
+          h('button', { class: st2.until === v ? 'on' : '', onclick: () => { st2.until = v; draw(); } }, l)))),
+        h('button', {
+          class: 'btn big', disabled: st2.units.size ? null : true, onclick: async () => {
+            const items = [];
+            for (const uid of st2.units) {
+              if (Object.keys(st2.attacked).length) items.push({ role: st2.side, uid, when: 'attacked', filter: null, mods: { ...st2.attacked } });
+              if (Object.keys(st2.attacking).length) items.push({ role: st2.side, uid, when: 'attacking', filter: null, mods: { ...st2.attacking } });
+              if (!Object.keys(st2.attacked).length && !Object.keys(st2.attacking).length) items.push({ role: st2.side, uid, when: 'status', filter: null, mods: {} });
+            }
+            const name = st2.tag.trim() || src.name;
+            const id = 'e' + Date.now() + Math.floor(Math.random() * 1000);
+            const names = [...st2.units].map(uid => unitList(st2.side).find(u => u.uid === uid)?.name).filter(Boolean);
+            await room.update({ [`effects/${id}`]: { name, tag: st2.tag.trim() || null, by: me, until: st2.until, set: stamp(), items, text: text || name },
+              ...log(`${st.players[me].name}: ${name} on ${names.join(', ')}.`) });
+            s.close(); toast(`${name} → ${names.length} unit(s)`); onDone && onDone();
+          },
+        }, 'Apply')));
+    };
+    draw();
   }
 
   // ---- stratagems ----
@@ -639,7 +737,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent',
           effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(opp, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
           rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
-          command: commandFor(me), ...extra }); } },
+          command: commandFor(me), targetTags: unitTags(opp, t.uid),
+          tagNotes: unitTags(opp, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
+            .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
+          ...extra }); } },
         h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,

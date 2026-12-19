@@ -316,7 +316,9 @@ async function armyEditor(id) {
           }),
           // non-weapon wargear (resurrection orb, icons, banners…) that this unit's options allow
           (() => {
-            const items = wargearItems(u).filter(i => W.max(i.name) > 0 || counts[i.name]);
+            const known = wargearItems(u);
+            const extra = W.items.filter(n => !known.some(i => i.name === n)).map(n => ({ name: n, desc: '' }));   // e.g. T'au drones
+            const items = [...known, ...extra].filter(i => W.max(i.name) > 0 || counts[i.name]);
             return items.length ? [h('div', { class: 'gear-sub' }, 'OTHER WARGEAR'), items.map(i => gearRow(i.name, '', i.desc))] : null;
           })()),
         attachField(),

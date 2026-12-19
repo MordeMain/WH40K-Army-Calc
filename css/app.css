@@ -380,3 +380,88 @@ textarea.code { height: 120px; font: 11px monospace; word-break: break-all; marg
 .applied { display: flex; align-items: center; font-weight: 700; color: var(--green); padding: 0 6px; letter-spacing: .06em; }
 .waiting-roll { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; padding: 30px 10px; background: var(--panel); border: 1px solid var(--line); }
 .def-from { background: var(--red-bg); border: 1px solid var(--red); border-left: 3px solid var(--red); padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+
+/* ===================================================================================
+   Hyper-futuristic layer: robotic type and panels floating above a gridded backdrop
+   =================================================================================== */
+:root {
+  --font: "Rajdhani", "Bahnschrift", "DIN Alternate", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+  --robot: "Orbitron", "Bahnschrift", "DIN Alternate", var(--font);
+  --float: 0 14px 28px -10px rgba(0,0,0,.85), 0 3px 8px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.05);
+  --float-hi: 0 18px 34px -10px rgba(0,0,0,.9), 0 0 0 1px rgba(225,101,44,.35), 0 0 22px -4px rgba(225,101,44,.35), inset 0 1px 0 rgba(255,255,255,.07);
+}
+body { font-size: 16px; font-weight: 600; }
+/* backdrop: faint grid + vignette so the panels read as floating above it */
+#app {
+  background:
+    radial-gradient(140% 70% at 100% 0%, rgba(225,101,44,.09), transparent 55%),
+    radial-gradient(120% 80% at 0% 100%, rgba(63,120,152,.08), transparent 60%),
+    linear-gradient(rgba(216,208,191,.035) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(90deg, rgba(216,208,191,.035) 1px, transparent 1px) 0 0 / 22px 22px,
+    linear-gradient(180deg, #0c0e0f, #060707);
+}
+/* robotic lettering for titles, labels, numbers */
+.top-title, .home-title, .home-btn b, .sheet-title, .step-title, .sec-title, .group-title, .ds-sec, .ds-name, .tab, .ph, .btn,
+.stat-k, .stat-v, .big, .big-n, .big-code, .cp, .cp-pill, .cp-badge, .round, .yt, .ot, .tile-name, .tile-models, .half-head,
+.atk-k, .res-big b, .res-big small, .info-row span, .field > label, .fx-title, .die-label, .die-count, .flag, .tag, .chip, .seg button,
+.strat-name, .strat-when, .aquila, .home-sub, .home-foot, .count, .wtable thead th, .dist-top, .m-w, .step-val, .tally, .member-title, .gear-sub {
+  font-family: var(--robot);
+}
+.home-title { font-size: 30px; font-weight: 800; letter-spacing: .06em; }
+.top-title, .sheet-title { font-size: 13px; letter-spacing: .16em; }
+.step-title { font-size: 17px; letter-spacing: .12em; }
+.sec-title, .group-title, .ds-sec { font-size: 10px; letter-spacing: .22em; }
+.btn { font-size: 11px; letter-spacing: .16em; font-weight: 700; }
+.chip, .seg button { font-size: 10px; letter-spacing: .1em; }
+.tile-name { font-size: 9px; letter-spacing: .08em; }
+.stat-v { font-size: 16px; }
+.big-n, .res-big b { font-size: 26px; }
+.big-code { font-size: 44px; }
+.die-label { font-size: 8px; }
+.li-main b, .abox-top b { font-family: var(--font); font-size: 17px; font-weight: 700; letter-spacing: .03em; }
+
+/* floating panels */
+.home-btn, .list-item, .tile, .abox, .strat, .datasheet, .det, .info, .roll-call, .tally, .dist, .model, .fx-box, .waiting-roll, .res-big > div, .banner, .def-from {
+  box-shadow: var(--float);
+  background-image: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,0) 40%);
+}
+.home-btn, .list-item, .tile, .abox { transform: translateY(0); transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease; }
+.home-btn:active, .list-item:active, .tile:active, .abox:active { transform: translateY(-2px) scale(.995); box-shadow: var(--float-hi); }
+.die { box-shadow: var(--float); background-image: linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,0) 45%); }
+.die.has { box-shadow: var(--float-hi); }
+.die.off { box-shadow: none; background-image: none; }
+.btn:not(.ghost):not(.danger) { box-shadow: 0 8px 18px -6px rgba(225,101,44,.55), inset 0 1px 0 rgba(255,255,255,.25); }
+.midbar, .topbar, .half-head, .sheet-head { box-shadow: 0 10px 24px -12px rgba(0,0,0,.9); }
+.sheet { box-shadow: 0 -20px 40px rgba(0,0,0,.7); }
+.sheet-wrap { backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+/* corner brackets on key panels, like targeting reticles */
+.home-btn::before, .abox::before, .datasheet::before {
+  content: ''; position: absolute; right: 6px; bottom: 6px; width: 10px; height: 10px;
+  border-right: 1px solid rgba(216,208,191,.35); border-bottom: 1px solid rgba(216,208,191,.35); pointer-events: none;
+}
+.abox, .datasheet { position: relative; }
+/* status tags (Afflicted, etc.) */
+.tag { display: inline-block; margin-left: 6px; background: var(--orange); color: #140803; font-size: 9px; font-weight: 700; padding: 1px 5px; letter-spacing: .1em; text-transform: uppercase; }
+.fx-btn { background: var(--panel2); border-color: var(--orange-d); color: var(--orange-hi); padding: 9px 9px; font-size: 11px; box-shadow: none !important; }
+.fx-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px; margin: 6px 0; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--orange); box-shadow: var(--float); }
+.fx-units { font-size: 13px; color: #cfc9bc; margin-top: 2px; }
+.seg.wrap { flex-wrap: wrap; }
+.seg.wrap button { flex: 1 1 45%; }
+.unit-pick { padding: 0; margin-top: 8px; }
+/* middle bar: keep everything on one line with the wider robotic font */
+.mid-row { gap: 5px; }
+.mid-row .btn { white-space: nowrap; }
+.strat-btn { padding: 9px 7px; font-size: 10px; gap: 4px; }
+.cp-badge { font-size: 10px; padding: 1px 4px; }
+.fx-btn { padding: 9px 7px; font-size: 10px; }
+.turn-info { min-width: 0; }
+.round { font-size: 8px; letter-spacing: .14em; }
+.yt { font-size: 11px; letter-spacing: .06em; white-space: nowrap; }
+.ot { font-size: 9px; letter-spacing: .04em; white-space: nowrap; }
+.end-btn { font-size: 10px; padding: 9px 8px; }
+.end-btn.next { padding: 5px 8px; }
+.end-btn.next small { font-size: 8px; }
+.ph { font-size: 8px; letter-spacing: .06em; }
+.yt { font-size: 10px; letter-spacing: 0; }
+.ot { font-size: 8px; letter-spacing: 0; }
+.turn-info { flex: 1 1 0; overflow: visible; }
