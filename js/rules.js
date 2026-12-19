@@ -241,6 +241,33 @@ export function sizeRange(unit) {
   return { min: Math.min(...ranges.map(r => r[0])), max: Math.max(...ranges.map(r => r[1])) };
 }
 
+// ---- Warlord (core rules, Muster Armies) ----------------------------------------------
+// Pick one CHARACTER unit to be your Warlord's unit. Units whose datasheet says "must be your Warlord"
+// (Primarchs, Supreme Commanders) force the choice; "cannot be your Warlord" takes precedence.
+const abilityText = u => u.abilities.map(a => (a.desc || '').replace(/<[^>]*>/g, ' ')).join(' ').replace(/\s+/g, ' ');
+export function warlordRule(unit) {
+  const t = abilityText(unit);
+  if (/cannot be (?:selected (?:as|to be) )?(?:your|the) warlord/i.test(t)) return 'cannot';
+  if (/must be (?:your|the) warlord/i.test(t)) return 'must';
+  return null;
+}
+export const canBeWarlord = unit => unit.keywords.some(k => /^character$/i.test(k)) && warlordRule(unit) !== 'cannot';
+/** "At the start of the battle round, if a model with this ability is your WARLORD, gain 1CP." */
+export const warlordGivesCP = unit => /start of the battle round, if a model with this ability is your warlord\s*,\s*gain 1\s?cp/i.test(abilityText(unit));
+
+/** Valid Warlord choices for an army, and the problem with the current choice (if any). */
+export function warlordStatus(army, dataOf) {
+  const units = army.units.map(au => ({ au, d: dataOf(au) })).filter(x => x.d);
+  const must = units.filter(x => warlordRule(x.d) === 'must');
+  const eligible = must.length ? must : units.filter(x => canBeWarlord(x.d));
+  const current = units.find(x => x.au.uid === army.warlordUid);
+  let problem = '';
+  if (!eligible.length) problem = 'Add a CHARACTER unit to be your Warlord.';
+  else if (!current) problem = 'Choose your Warlord.';
+  else if (!eligible.includes(current)) problem = must.length ? `${must.map(x => x.d.name).join(' or ')} must be your Warlord.` : `${current.d.name} cannot be your Warlord.`;
+  return { eligible, must, current: current && eligible.includes(current) ? current : null, problem };
+}
+
 /** Parse unit size options from the points list ("5 models" → 5). */
 export function sizeOptions(unit) {
   const opts = [];

@@ -1,7 +1,7 @@
 import { h, clear, sheet, toast, confirmBox, promptBox, datasheet, stratCard, stepper, initials } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
-import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange } from './rules.js';
+import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule } from './rules.js';
 import { playScreen } from './play.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
@@ -164,6 +164,14 @@ async function armyEditor(id) {
   const pts = armyPoints(army);
   const dets = f.detachments.filter(d => army.detachmentIds.includes(d.id));
   const dp = dets.reduce((s, d) => s + (+d.dp || 0), 0);
+  // Warlord: mandatory, one CHARACTER unit; "must be your Warlord" units (Primarchs, Supreme Commanders) take it.
+  const dataOf = au => f.units.find(x => x.id === au.unitId);
+  let wl = warlordStatus(army, dataOf);
+  const autoPick = wl.must.length ? wl.must[0] : (wl.eligible.length === 1 ? wl.eligible[0] : null);
+  if (!wl.current && autoPick && army.warlordUid !== autoPick.au.uid) {
+    if (army.warlordUid && wl.must.length) toast(`${autoPick.d.name} must be your Warlord`, 2600);
+    army.warlordUid = autoPick.au.uid; save(); wl = warlordStatus(army, dataOf);
+  }
 
   main.append(
     h('div', { class: 'army-sum' },
@@ -173,6 +181,15 @@ async function armyEditor(id) {
     h('div', { class: 'sec-title' }, 'DETACHMENTS', h('button', { class: 'btn small ghost', onclick: pickDetachments }, 'Edit')),
     h('div', { class: 'pad-x' }, dets.length ? dets.map(d => h('details', { class: 'det' }, h('summary', {}, h('b', {}, d.name), h('small', {}, [d.dp ? d.dp + ' DP' : '', d.disposition].filter(Boolean).join(' · '))),
       d.rules.map(r => h('div', { class: 'ab' }, h('b', {}, r.name + ': '), h('span', { html: r.desc }))))) : h('p', { class: 'muted' }, 'No detachment selected.')),
+    h('div', { class: 'sec-title' }, 'WARLORD'),
+    h('div', { class: 'pad-x' },
+      wl.eligible.length ? h('select', {
+        class: 'input warlord-sel' + (wl.current ? '' : ' bad'), disabled: wl.must.length === 1 ? true : null,
+        onchange: e => { army.warlordUid = e.target.value || null; save(); armyEditor(id); },
+      }, wl.current ? null : h('option', { value: '' }, 'Choose your Warlord…'),
+        wl.eligible.map(x => h('option', { value: x.au.uid, selected: x.au.uid === army.warlordUid }, '♛ ' + (x.au.nick || x.d.name)))) : null,
+      wl.problem ? h('p', { class: 'warn' }, wl.problem) : null,
+      wl.must.length ? h('p', { class: 'muted small-note' }, `${wl.must.map(x => x.d.name).join(' / ')}: "If this model is in your army, it must be your Warlord."`) : null),
     h('div', { class: 'sec-title' }, 'UNITS', h('button', { class: 'btn small', onclick: addUnit }, '+ Add unit')),
     h('div', { class: 'list' }, (() => {
       const byUid = new Map(army.units.map(u => [u.uid, u]));
@@ -183,7 +200,7 @@ async function armyEditor(id) {
         return h('button', { class: 'list-item' + (child ? ' child' : ''), onclick: () => editUnit(i) },
           child ? h('span', { class: 'attach-ico' }, '↳') : null,
           h('div', { class: 'li-badge' + (child ? ' lead' : '') }, avatar(u.name, getPhoto(u.unitId))),
-          h('div', { class: 'li-main' }, h('b', {}, u.nick || u.name),
+          h('div', { class: 'li-main' }, h('b', {}, u.nick || u.name, u.uid === army.warlordUid && wl.current ? h('span', { class: 'wl-tag' }, ' ♛ Warlord') : null),
             h('small', {}, child ? `${data?.support ? 'Support' : 'Leader'} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}` : `${u.size} model${u.size > 1 ? 's' : ''} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}`)), h('span', { class: 'chev' }, '›'));
       };
       const out = [];

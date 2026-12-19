@@ -336,3 +336,12 @@ button, a, .die, .tile, .chip, .step-btn { touch-action: manipulation; }        
 .dice-pad, .die, .tile, .step-btn, .abox { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }  /* hold-to-remove without the iOS callout */
 .input, select.input, textarea.input { font-size: 16px; }                          /* iOS zooms into smaller inputs */
 @supports (height: 100dvh) { html, body, #app { height: 100dvh; } }                /* Safari's moving toolbar */
+
+/* ---------- warlord ---------- */
+.warlord-sel { font-weight: 700; }
+.warlord-sel.bad { border-color: var(--red); }
+.warn { color: var(--red); font-weight: 700; font-size: 13px; margin: 6px 0; }
+.small-note { font-size: 12px; margin: 4px 0; }
+.wl-tag { color: #8a6410; font-size: 12px; font-weight: 800; }
+.tile-wl { position: absolute; top: 4px; right: 6px; color: var(--gold); font-size: 16px; line-height: 1; }
+.tile { position: relative; }

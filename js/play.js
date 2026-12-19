@@ -2,7 +2,7 @@ import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, init
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath } from './rules.js';
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
 
@@ -22,8 +22,14 @@ export async function playScreen({ shell, setCleanup }) {
   main.append(h('div', { class: 'list' }, armies.map(a => h('button', { class: 'list-item', onclick: () => chooseMode(a) },
     h('div', { class: 'li-badge' }, initials(a.factionName)), h('div', { class: 'li-main' }, h('b', {}, a.name), h('small', {}, `${a.factionName} · ${a.units.length} units`)), h('span', { class: 'chev' }, '›')))));
 
-  function chooseMode(army) {
+  async function chooseMode(army) {
     if (!army.units.length) return toast('This army has no units');
+    const fd = await loadFaction(army.factionId);
+    const wl = warlordStatus(army, au => fd.units.find(x => x.id === au.unitId));
+    if (wl.problem) {
+      if (await confirmBox(`${army.name} needs a Warlord before it can play: ${wl.problem}`, 'Open army')) location.hash = '#/armies/' + army.id;
+      return;
+    }
     const s = sheet(army.name);
     const nameIn = h('input', { class: 'input', value: getPrefs().player || '', placeholder: 'Your name' });
     const codeIn = h('input', { class: 'input code-in', maxlength: 4, placeholder: 'CODE', autocapitalize: 'characters' });
@@ -56,8 +62,8 @@ export async function playScreen({ shell, setCleanup }) {
     if (st.players?.guest) { room.close(); return toast('That game already has two players'); }
     const snap = await snapshot(army);
     await room.update({
-      'players/guest': { name, army: JSON.stringify(snap), cp: 1 },
-      'players/host/cp': 1,
+      'players/guest': { name, army: JSON.stringify(snap), cp: 1 + (hasCPWarlord(snap) ? 1 : 0) },
+      'players/host/cp': 1 + (hasCPWarlord(JSON.parse(st.players.host.army)) ? 1 : 0),
       'units/guest': initUnits(snap),
       status: 'playing',
       ['log/' + Date.now()]: { t: Date.now(), text: `${name} joined. Battle round 1 — both players gain 1CP.` },
@@ -67,6 +73,9 @@ export async function playScreen({ shell, setCleanup }) {
     gameScreen(code, 'guest', { shell, setCleanup });
   }
 }
+
+// "At the start of the battle round, if a model with this ability is your WARLORD, gain 1CP."
+const hasCPWarlord = snap => snap.units.some(u => membersOf(u).some(m => m.warlordCP));
 
 async function snapshot(army) {
   const f = await loadFaction(army.factionId);
@@ -85,7 +94,7 @@ function playUnits(army, f, dets) {
   const member = (au, role) => {
     const data = f.units.find(u => u.id === au.unitId);
     const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
-    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, photo: getPhoto(data.id), role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
+    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, photo: getPhoto(data.id), warlord: au.uid === army.warlordUid, warlordCP: au.uid === army.warlordUid && warlordGivesCP(data), role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
   };
   const uids = new Set(army.units.map(u => u.uid));
   const out = [];
@@ -253,6 +262,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
       h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, photoOf(mem[0]))),
       h('div', { class: 'tile-name' }, mem[0].name),
+      mem.some(m => m.warlord) ? h('span', { class: 'tile-wl', title: 'Warlord' }, '♛') : null,
       leaders.length ? h('div', { class: 'tile-lead' }, '★ ' + leaders.map(l => l.name).join(', ')) : null,
       h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
       h('div', { class: 'wbar' }, h('span', { style: { width: (totalW ? (100 * leftW / totalW) : 0) + '%' } })),
@@ -283,15 +293,31 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'tiles' }, unitList(opp).map(u => unitTile(opp, u))))));
   }
 
+  /** Is this player's Warlord (with a "gain 1CP" ability) still on the battlefield? */
+  function warlordCPAlive(r) {
+    for (const pu of armies[r]?.units || []) {
+      const mi = membersOf(pu).findIndex(m => m.warlordCP);
+      if (mi < 0) continue;
+      const m = membersOf(pu)[mi];
+      const own = unitState(r, m.uid);   // after a split the leader has its own state
+      if (st.players[r].splits?.[pu.uid] && own) return own.models.some(x => x.w > 0);
+      return (unitState(r, pu.uid)?.models || []).some(x => (x.m ?? 0) === mi && x.w > 0);
+    }
+    return false;
+  }
+
   async function endTurn() {
     if (!await confirmBox('End your turn? Your opponent\'s turn starts and both players gain 1CP (Gain Core CP).', 'End turn')) return;
     const next = opp;
     let round = st.turn.round;
     if (next === (st.turn.first || 'host')) round++;
+    const newRound = round !== st.turn.round;
+    const bonus = r => (newRound && warlordCPAlive(r) ? 1 : 0);
+    const wlNote = ['host', 'guest'].filter(r => bonus(r)).map(r => `${st.players[r].name} +1CP (Warlord)`).join(', ');
     const upd = {
       'turn/active': next, 'turn/phase': 'command', 'turn/round': round,
-      'players/host/cp': cp('host') + 1, 'players/guest/cp': cp('guest') + 1,
-      ...log(`${st.players[me].name} ended their turn. ${round !== st.turn.round ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — both players gain 1CP.`),
+      'players/host/cp': cp('host') + 1 + bonus('host'), 'players/guest/cp': cp('guest') + 1 + bonus('guest'),
+      ...log(`${st.players[me].name} ended their turn. ${newRound ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — both players gain 1CP.${wlNote ? ' ' + wlNote + '.' : ''}`),
     };
     for (const r of ['host', 'guest']) for (const [uid, s] of Object.entries(units[r] || {})) {
       Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary' }));
