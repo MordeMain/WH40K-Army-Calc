@@ -638,3 +638,120 @@ export function saveText(plan) {
   if (plan.saveNeed > 6) return 'No save possible';
   return `${plan.saveNeed}+ ${plan.usesInv ? '(invulnerable)' : `(Sv ${plan.armour + plan.AP}+, AP ${plan.AP})`}`;
 }
+
+// ---- effects of stratagems / abilities / wargear ------------------------------------------
+// Reads the EFFECT text into modifiers that the attack screen can apply automatically, the unit(s)
+// it targets and how long it lasts. Anything it can't read is still shown as text to apply by hand.
+const plainText = h => (h || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+export function stratParts(desc) {
+  const t = plainText(desc);
+  const get = (k, next) => ((new RegExp(`${k}:\\s*(.*?)\\s*(?:${next.join('|')}|$)`, 'i')).exec(t) || [])[1] || '';
+  return { when: get('WHEN', ['TARGET:', 'EFFECT:']), target: get('TARGET', ['EFFECT:', 'RESTRICTIONS:']), effect: get('EFFECT', ['RESTRICTIONS:']), restrictions: get('RESTRICTIONS', ['$^']), text: t };
+}
+
+/** Modifiers in one sentence of rules text. */
+function sentenceMods(s) {
+  const m = {};
+  const n = w => ({ one: 1, two: 2, '1': 1, '2': 2 }[w] ?? 1);
+  let x;
+  if ((x = /(add|subtract) (1|one) (?:to|from) the hit roll/i.exec(s)) || (x = /([+-])(1) to hit/i.exec(s))) m.hit = /add|\+/.test(x[1]) ? 1 : -1;
+  if ((x = /(add|subtract) (1|one) (?:to|from) the wound roll/i.exec(s)) || (x = /([+-])(1) to wound/i.exec(s))) m.wound = /add|\+/.test(x[1]) ? 1 : -1;
+  if ((x = /(improve|worsen) the armour penetration characteristic of (?:that|those|the) attacks? by (\d|one)/i.exec(s))) m.ap = (x[1].toLowerCase() === 'improve' ? 1 : -1) * n(x[2]);
+  if ((x = /add (\d|one) to the strength characteristic/i.exec(s))) m.s = n(x[1]);
+  if (/subtract 1 from the damage characteristic/i.test(s)) m.dmg = -1;
+  if ((x = /feel no pain (\d)\+/i.exec(s))) m.fnp = +x[1];
+  if ((x = /(\d)\+ invulnerable save/i.exec(s))) m.inv = +x[1];
+  if ((x = /unmodified hit roll of (\d)\+ scores a critical hit|critical hit on (?:an unmodified hit roll of )?(\d)\+/i.exec(s))) m.crit = +(x[1] || x[2]);
+  if (/\[lethal hits\]/i.test(s)) m.lethal = true;
+  if ((x = /\[sustained hits (\w+)\]/i.exec(s))) m.sustained = x[1];
+  if (/\[devastating wounds\]/i.test(s)) m.dev = true;
+  if (/\[ignores cover\]/i.test(s)) m.ignoresCover = true;
+  if (/\[lance\]/i.test(s)) m.lance = true;
+  if (/has the benefit of cover|have the benefit of cover/i.test(s)) m.cover = true;
+  if (/re-roll a hit roll of 1/i.test(s)) m.rrHit = '1'; else if (/re-roll the hit roll/i.test(s)) m.rrHit = 'all';
+  if (/re-roll a wound roll of 1/i.test(s)) m.rrWound = '1'; else if (/re-roll the wound roll/i.test(s)) m.rrWound = 'all';
+  if (/re-roll a sav(?:e|ing throw)(?: roll)? of 1/i.test(s)) m.rrSave = '1'; else if (/re-roll the sav(?:e|ing throw)/i.test(s)) m.rrSave = 'all';
+  return m;
+}
+const MOD_TEXT = {
+  hit: v => `${v > 0 ? '+' : '−'}1 to hit`, wound: v => `${v > 0 ? '+' : '−'}1 to wound`, ap: v => (v > 0 ? `AP improved by ${v}` : `AP worsened by ${-v}`),
+  s: v => `+${v} Strength`, dmg: () => '−1 Damage', fnp: v => `Feel No Pain ${v}+`, inv: v => `${v}+ invulnerable save`, crit: v => `critical hits on ${v}+`,
+  lethal: () => '[LETHAL HITS]', sustained: v => `[SUSTAINED HITS ${v}]`, dev: () => '[DEVASTATING WOUNDS]', ignoresCover: () => '[IGNORES COVER]', lance: () => '[LANCE]',
+  cover: () => 'benefit of cover', rrHit: v => (v === '1' ? 're-roll hit rolls of 1' : 're-roll hit rolls'), rrWound: v => (v === '1' ? 're-roll wound rolls of 1' : 're-roll wound rolls'),
+  rrSave: v => (v === '1' ? 're-roll saves of 1' : 're-roll saves'),
+};
+export const modsText = m => Object.entries(m).map(([k, v]) => MOD_TEXT[k]?.(v)).filter(Boolean).join(', ');
+
+/**
+ * Effects in rules text: [{ side: 'friendly'|'enemy', when: 'attacking'|'attacked', filter: 'melee'|'ranged'|null, mods }]
+ * 'attacking' = applies when that unit makes attacks; 'attacked' = when an attack targets that unit.
+ */
+export function parseEffects(effectText) {
+  const out = [];
+  for (const s of effectText.split(/(?<=\.)\s+(?=[A-Z])/)) {
+    const mods = sentenceMods(s);
+    if (!Object.keys(mods).length) continue;
+    const enemy = /enemy unit|that enemy|enemy model/i.test(s);
+    const filter = /\bmelee attack|\bmelee weapon/i.test(s) ? 'melee' : /\branged attack|\branged weapon|shoot/i.test(s) ? 'ranged' : null;
+    const attacked = /attack targets|targets? (?:your|this|that|the) [\w' -]*unit|targeting (?:your|this|that) unit|allocated to|models in (?:your|this|that) unit have (?:a |the )?(?:\d\+ invulnerable|feel no pain|benefit of cover)/i.test(s)
+      || ((mods.fnp || mods.inv || mods.cover || mods.rrSave || mods.dmg) && !/makes? an? (?:melee |ranged )?attack/i.test(s));
+    out.push({ side: enemy ? 'enemy' : 'friendly', when: attacked ? 'attacked' : 'attacking', filter, mods, text: s });
+  }
+  return out;
+}
+export function effectDuration(effectText) {
+  if (/until the end of the battle/i.test(effectText)) return 'battle';
+  if (/until the (?:start|end) of your (?:next )?(?:opponent'?s? )?(?:next )?(?:command phase|turn)/i.test(effectText)) return 'nextCommand';
+  if (/until the end of the turn/i.test(effectText)) return 'turn';
+  return 'phase';
+}
+
+/** Which units a stratagem targets: { friendly: filter|null, enemy: filter|null }; a filter is a list of keyword alternatives. */
+export function stratTargets(targetText, factionKeywords = []) {
+  const t = targetText;
+  const units = [...t.matchAll(/\b(?:one|that|an?|each)\s+((?:[A-Za-z'-]+\s+|\/\s*)*?)unit\b/gi)].map(m => ({ kws: m[1].trim(), raw: m[0] }));
+  const res = { friendly: null, enemy: null };
+  // keywords are written in capitals; drop ordinary words like "unengaged" or "friendly"
+  const alt = kws => kws.split(/\s*\/\s*|\s+or\s+/i).map(a => a.split(/\s+/).filter(w => /[A-Z]/.test(w) && !/^(One|That|An?|Each)$/.test(w)).join(' ').trim()).filter(Boolean);
+  for (const u of units) {
+    if (/enemy/i.test(u.kws) || /enemy/i.test(u.raw)) { if (!res.enemy) res.enemy = alt(u.kws); }
+    else if (!res.friendly) res.friendly = alt(u.kws);
+  }
+  if (!units.length && /your unit|that unit|this unit/i.test(t)) res.friendly = [];
+  return res;
+}
+/** Does this datasheet match one of the keyword alternatives (e.g. ['ADEPTUS ASTARTES INFANTRY', 'MOUNTED'])? */
+export function matchesKeywords(unit, alts) {
+  if (!alts || !alts.length) return true;
+  const kws = [...unit.keywords, ...unit.factionKeywords].map(k => k.toLowerCase());
+  const name = unit.name.toLowerCase();
+  return alts.some(a => a.toLowerCase().split(/\s+/).filter(w => w.length > 1).every(w => kws.some(k => k.split(/\s+/).includes(w) || k === w) || name.includes(w)));
+}
+
+/** Re-rolls a unit's own abilities give it (may have conditions, so they're offered as switches). */
+export function abilityRerolls(unit) {
+  const out = [];
+  for (const a of unit.abilities) {
+    const t = plainText(a.desc);
+    for (const s of t.split(/(?<=\.)\s+/)) {
+      const m = sentenceMods(s);
+      for (const k of ['rrHit', 'rrWound', 'rrSave']) if (m[k]) out.push({ key: k, value: m[k], source: a.name, conditional: /\b(if|while|when|until|each time .* (selected|charge))\b/i.test(s.split(/re-roll/i)[0]), filter: /melee/i.test(s) ? 'melee' : /ranged|shoot/i.test(s) ? 'ranged' : null });
+    }
+  }
+  return out;
+}
+
+/** Abilities / wargear a player can activate from the unit sheet ("Once per battle", "you can use this ability"). */
+export function usableAbilities(unit, wargearCounts = {}) {
+  const items = wargearItems(unit).map(i => i.full);
+  return unit.abilities.filter(a => (a.type !== 'Wargear' || (wargearCounts[a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()] || 0) > 0))
+    .filter(a => !/^one shot$/i.test(a.name) && a.type !== 'Core')
+    .filter(a => /once per (battle|turn|phase)|you can use this ability|can use this ability/i.test(a.name + ' ' + plainText(a.desc)))
+    .map(a => {
+      const t = plainText(a.desc);
+      const once = /once per battle round/i.test(a.name + ' ' + t) ? 'round' : /once per battle/i.test(a.name + ' ' + t) ? 'battle' : /once per turn/i.test(a.name + ' ' + t) ? 'turn' : /once per phase/i.test(a.name + ' ' + t) ? 'phase' : null;
+      const tgt = /select one (?:other )?friendly ([\w' /-]*?)unit/i.exec(t) || /one (?:other )?friendly ([\w' /-]*?)unit (?:within|that)/i.exec(t);
+      return { name: a.name, desc: a.desc, wargear: items.includes(a.name), once, targetFriendly: tgt ? tgt[1].trim().split(/\s*\/\s*|\s+or\s+/i).filter(Boolean) : null,
+        effects: parseEffects(t), duration: effectDuration(t), heals: /resurrect|reanimation protocols|return .* destroyed|regains? up to|heal/i.test(t) };
+    });
+}

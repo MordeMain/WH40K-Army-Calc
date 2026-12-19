@@ -13,6 +13,9 @@ A phone web app for Warhammer 40,000 (11th edition) games: build armies, look up
   - Tap a weapon, then the enemy unit you're attacking. The app tells you how many dice to roll and what you need, applying Rapid Fire, Blast, Cleave, Heavy, cover, Lance, Anti, Melta, Torrent, Sustained/Lethal Hits, Devastating Wounds, invulnerable saves and Feel No Pain.
   - Enter your roll on the six dice: **tap** a face once per die you rolled with that number, **hold** to remove one. Faces that fail are greyed out; critical results are gold.
   - *Apply to game* removes the wounds/models from the enemy unit on both phones and logs the attack.
+  - **Stratagems**: using one asks which unit it targets (units with the right keywords first) and enforces the core rules (same stratagem once per phase, one stratagem per unit per phase). Effects the app can read (±1 to hit/wound, AP, cover, Lethal/Sustained Hits, Feel No Pain, re-rolls…) are applied automatically to attacks while they last, shown as switches on the attack screen; units with an active effect show **FX**. Everything is listed under *Active effects* in the game menu.
+  - **Re-rolls**: ↻ Command Re-roll (1CP, one die, once per phase) on any dice screen, and re-roll 1s / failed dice from abilities, Twin-linked and stratagems — the app asks for exactly the dice to re-roll. A die is never re-rolled twice.
+  - **Abilities & wargear to use** (resurrection orb, once-per-battle abilities…) are on each unit's sheet, with a unit picker when they target another unit.
 - **Unit photos**: on any unit page (Library or the army editor) tap *+ Add photo* to pick a picture from your phone, for example of your own painted models. It is used for every unit of that datasheet, and your opponent sees it on your tiles in Play.
 - **Library**: every faction's datasheets, detachments, enhancements and stratagems, plus core stratagems, with search and filters.
 

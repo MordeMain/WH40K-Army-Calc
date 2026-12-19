@@ -1,8 +1,9 @@
-import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, initials, statBoxes, dicePad } from './ui.js';
+import { h, clear, sheet, toast, confirmBox, datasheet, stratCard, stepper, initials, statBoxes, rollEntry } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
-import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems } from './rules.js';
+import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems,
+  stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
 
@@ -195,20 +196,99 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   function defenderRoll(id, q) {
     const save = q.kind === 'save';
     const s = sheet(save ? 'Roll your saves' : 'Roll Feel No Pain');
-    const fails = f => (save ? f < q.need || f === 1 : f >= q.need);
-    const out = h('div', { class: 'tally' });
-    const pad = dicePad({ selectable: fails, label: f => (save ? (fails(f) ? 'fail' : 'saved') : (fails(f) ? 'ignored' : 'lost')), onChange: () => upd() });
-    const btn = h('button', { class: 'btn big', onclick: () => { room.update({ [`req/${id}/answer`]: pad.total() }); s.close(); shownReqs.delete(id); toast('Sent to your opponent'); } });
-    const upd = () => { out.textContent = save ? `Failed saves: ${pad.total()} of ${q.n}` : `Wounds ignored: ${pad.total()} of ${q.n}`; btn.textContent = save ? `Done — ${pad.total()} failed` : `Done — ${pad.total()} ignored`; };
-    upd();
+    const pass = f => (save ? f >= q.need && f !== 1 : f >= q.need);
+    // re-rolls: from active effects (sent by the attacker) and this unit's own abilities
+    const unit = unitList(me).find(u => u.uid === q.uid);
+    const own = save && unit ? membersOf(unit).flatMap(m => abilityRerolls(m.data).filter(x => x.key === 'rrSave').map(x => ({ ...x, source: x.source + (membersOf(unit).length > 1 ? ` (${m.name})` : '') }))) : [];
+    const opts = [...(q.rr ? [{ value: q.rr, source: 'active effect', conditional: false }] : []), ...own];
+    const onOpt = opts.map(o => !o.conditional);
+    const host = h('div');
+    const start = () => {
+      const rr = opts.reduce((best, o, i) => (onOpt[i] ? (best === 'all' || o.value === 'all' ? 'all' : '1') : best), null);
+      rollEntry(host, {
+        n: q.n, all: true, success: pass, label: f => (save ? (pass(f) ? 'saved' : 'fail') : (pass(f) ? 'ignored' : 'lost')),
+        reroll: rr === '1' ? f => f === 1 : rr === 'all' ? f => !pass(f) : null,
+        command: save ? commandFor(me) : null,
+        hint: `Tap every die you rolled (${q.n}), hold to remove one.${rr ? ` You'll re-roll ${rr === '1' ? '1s' : 'failed dice'} next.` : ''}`,
+        tally: c => (save ? `Failed: ${c.reduce((t, k, f) => t + (f && !pass(f) ? k : 0), 0)}` : `Ignored: ${c.reduce((t, k, f) => t + (f && pass(f) ? k : 0), 0)}`) + ` · ${c.reduce((t, k) => t + k, 0)}/${q.n} entered`,
+        confirm: () => 'Done',
+      }).then(c => {
+        const answer = c.reduce((t, k, f) => t + (f && (save ? !pass(f) : pass(f)) ? k : 0), 0);
+        room.update({ [`req/${id}/answer`]: answer }); s.close(); shownReqs.delete(id); toast('Sent to your opponent');
+      });
+    };
     s.body.append(h('div', { class: 'pad' },
       h('div', { class: 'def-from' }, h('b', {}, q.attacker), ` attacks your `, h('b', {}, q.target), q.weapon ? ` with ${q.weapon}` : ''),
       h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, q.n), h('span', {}, save ? ' dice · save on ' : ' dice · ignore on '), h('span', { class: 'big-n' }, q.need + '+')),
       (q.notes || []).map(n => h('p', { class: 'muted' }, n)),
       q.banner ? h('p', { class: 'banner' }, q.banner) : null,
-      h('p', { class: 'muted' }, save ? 'Tap the dice that FAILED (hold to remove one). Saved dice are greyed out.' : 'Tap the dice that PASSED (hold to remove one).'),
-      pad.el, out, btn));
+      opts.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'RE-ROLLS'), opts.map((o, i) => h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', checked: onOpt[i], onchange: e => { onOpt[i] = e.target.checked; start(); } }),
+        h('span', {}, h('b', {}, `Re-roll ${o.value === '1' ? 'saves of 1' : 'failed saves'}`), h('small', {}, ` · ${o.source}${o.conditional ? ' (check its condition)' : ''}`))))) : null,
+      host));
+    start();
     return s;
+  }
+
+  // ---- stratagem / ability effects -------------------------------------------------------
+  const stamp = () => ({ round: st.turn.round, active: st.turn.active, phase: st.turn.phase });
+  const samePhase = x => !!x && x.round === st.turn.round && x.active === st.turn.active && x.phase === st.turn.phase;
+  function effectLive(e) {
+    const t = st.turn, sameTurn = t.round === e.set.round && t.active === e.set.active;
+    if (e.until === 'battle') return true;
+    if (e.until === 'turn') return sameTurn;
+    if (e.until === 'nextCommand') return !(t.active === e.by && !sameTurn);   // until the user's next turn starts
+    return sameTurn && t.phase === e.set.phase;                                // 'phase' (default)
+  }
+  const liveEffects = () => Object.entries(st?.effects || {}).filter(([, e]) => effectLive(e));
+  /** Effects on one unit: when it attacks ('attacking') or is attacked ('attacked'). */
+  function effectsOn(role, uid, when, weaponType) {
+    const out = [];
+    for (const [id, e] of liveEffects()) (e.items || []).forEach((it, i) => {
+      if (it.role === role && it.uid === uid && it.when === when && (!it.filter || (it.filter === 'melee') === (weaponType === 'Melee'))) out.push({ id: id + ':' + i, source: e.name, mods: it.mods });
+    });
+    return out;
+  }
+  const unitHasEffects = (role, uid) => liveEffects().some(([, e]) => (e.items || []).some(it => it.role === role && it.uid === uid) || e.unit === uid);
+  function pruneEffects() {
+    if (!myTurn()) return;
+    const dead = Object.entries(st?.effects || {}).filter(([, e]) => !effectLive(e)).map(([id]) => id);
+    if (dead.length) room.update(Object.fromEntries(dead.map(id => [`effects/${id}`, null])));
+  }
+  /** Command Re-roll for a player: 1CP, once per phase, re-rolls one die. */
+  function commandFor(role) {
+    return {
+      available: () => cp(role) >= 1 && !samePhase(st.used?.[role]?.['COMMAND RE-ROLL']),
+      use: async () => {
+        if (cp(role) < 1) { toast('Not enough CP'); return false; }
+        await room.update({ [`players/${role}/cp`]: cp(role) - 1, [`used/${role}/COMMAND RE-ROLL`]: stamp(), ...log(`${st.players[role].name} used COMMAND RE-ROLL (1CP).`) });
+        return true;
+      },
+    };
+  }
+  /** Pick a unit for a stratagem/ability; units matching the keywords first, the rest under "Other units". */
+  function pickUnit(role, alts, title, { exclude } = {}) {
+    return new Promise(res => {
+      let done = false;
+      const s = sheet(title, { onClose: () => { if (!done) res(null); } });
+      const all = unitList(role).filter(u => (unitState(role, u.uid)?.models || []).some(m => m.w > 0) && u.uid !== exclude);
+      const fits = u => membersOf(u).some(m => matchesKeywords(m.data, alts));
+      const item = u => h('button', { class: 'list-item', onclick: () => { done = true; s.close(); res(u); } },
+        h('div', { class: 'li-badge' + (role === opp ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)));
+      const yes = all.filter(fits), no = all.filter(u => !fits(u));
+      s.body.append(h('div', {},
+        alts && alts.length ? h('p', { class: 'muted pad' }, 'Eligible: ' + alts.join(' / ')) : null,
+        h('div', { class: 'list' }, yes.map(item)),
+        !yes.length ? h('p', { class: 'muted pad' }, 'No unit matches — pick one below if the rule allows it.') : null,
+        no.length ? h('details', { class: 'det pad-x' }, h('summary', {}, h('b', {}, `Other units (${no.length})`)), h('div', { class: 'list' }, no.map(item))) : null));
+    });
+  }
+  /** Record an effect (stratagem or ability) so attacks pick it up automatically while it lasts. */
+  function effectUpdate(name, effectText, friendly, enemy, until) {
+    const items = parseEffects(effectText).map(e => ({ role: e.side === 'enemy' ? opp : me, uid: e.side === 'enemy' ? enemy?.uid : friendly?.uid, when: e.when, filter: e.filter, mods: e.mods }))
+      .filter(it => it.uid);
+    const id = 'e' + Date.now() + Math.floor(Math.random() * 1000);
+    return { [`effects/${id}`]: { name, by: me, until, set: stamp(), items, text: effectText, unit: friendly?.uid || enemy?.uid || null } };
   }
 
   async function endGame() {
@@ -254,6 +334,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const dead = !alive.length;
     const flags = [];
     if (s.engaged) flags.push(h('span', { class: 'flag eng' }, 'ENG'));
+    if (unitHasEffects(r, u.uid)) flags.push(h('span', { class: 'flag fx' }, 'FX'));
     if (s.fired?.length) flags.push(h('span', { class: 'flag' }, 'SHOT'));
     if (s.struck?.length) flags.push(h('span', { class: 'flag' }, 'FOUGHT'));
     if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
@@ -335,6 +416,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       st.turn.round === 1 && st.turn.phase === 'command' ? h('button', {
         class: 'btn ghost', onclick: async () => { s.close(); await room.update({ 'turn/active': opp, 'turn/first': opp, ...log(`${st.players[opp].name} takes the first turn.`) }); },
       }, 'Opponent goes first (roll-off)') : null,
+      h('div', { class: 'ds-sec' }, 'ACTIVE EFFECTS'),
+      liveEffects().length ? liveEffects().map(([, e]) => h('div', { class: 'log' }, h('b', {}, e.name), ` (${st.players[e.by]?.name}, until ${e.until === 'phase' ? 'end of phase' : e.until === 'turn' ? 'end of turn' : e.until === 'nextCommand' ? 'their next turn' : 'end of battle'}): `,
+        (e.items || []).length ? e.items.map(it => `${unitList(it.role).find(u => u.uid === it.uid)?.name || 'unit'} — ${modsText(it.mods)}`).join('; ') : h('span', { class: 'muted' }, e.text.slice(0, 160)))) : h('p', { class: 'muted' }, 'None right now.'),
       h('div', { class: 'ds-sec' }, 'BATTLE LOG'),
       logs.length ? logs.map(l => h('div', { class: 'log' }, h('small', {}, new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), ' ', l.text)) : h('p', { class: 'muted' }, 'Nothing yet.'),
       h('div', { class: 'ds-sec' }, 'YOUR DETACHMENT RULES'),
@@ -349,11 +433,28 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const phOk = !s.phase || /any phase/i.test(s.phase) || s.phase.toLowerCase().includes(ph === 'movement' ? 'movement' : ph);
     return turnOk && phOk;
   }
-  function useStrat(s, unitName) {
+  async function useStrat(s, preset) {
     const cost = +s.cp || 0;
     if (cp(me) < cost) return toast('Not enough CP');
-    room.update({ [`players/${me}/cp`]: cp(me) - cost, ...log(`${st.players[me].name} used ${s.name} (${cost}CP)${unitName ? ' on ' + unitName : ''}.`) });
-    toast(`${s.name} used: −${cost}CP`);
+    const key = s.name;
+    // core rules: the same stratagem only once per phase; a unit only targeted by one stratagem per phase
+    if (samePhase(st.used?.[me]?.[key])) return toast(`${s.name} was already used this phase`);
+    if (/^COMMAND RE-?ROLL$/i.test(s.name)) return toast('Use ↻ Command Re-roll on the dice screen when you roll');
+    const p = stratParts(s.desc);
+    const tg = stratTargets(p.target);
+    let friendly = null, enemy = null;
+    if (tg.friendly) { friendly = preset || await pickUnit(me, tg.friendly, `${s.name}: choose your unit`); if (!friendly) return; }
+    if (tg.enemy) { enemy = await pickUnit(opp, tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
+    if (friendly && samePhase(st.targeted?.[me]?.[friendly.uid]) && !await confirmBox(`${friendly.name} was already targeted by one of your stratagems this phase. Use it anyway (only if a rule allows it)?`, 'Use anyway')) return;
+    const upd = {
+      [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${key}`]: stamp(),
+      ...log(`${st.players[me].name} used ${s.name} (${cost}CP)${friendly ? ' on ' + friendly.name : ''}${enemy ? (friendly ? ' and ' : ' on ') + enemy.name : ''}.`),
+      ...effectUpdate(s.name, p.effect, friendly, enemy, effectDuration(p.effect)),
+    };
+    if (friendly) upd[`targeted/${me}/${friendly.uid}`] = stamp();
+    await room.update(upd);
+    const fx = parseEffects(p.effect);
+    toast(`${s.name}: −${cost}CP${fx.length ? ' · ' + fx.map(e => modsText(e.mods)).join(', ') : ''}`, 2800);
   }
   function stratSheet() {
     const s = sheet(`Stratagems · ${cp(me)} CP`, { full: true });
@@ -365,9 +466,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const ok = list.filter(stratEligible), rest = list.filter(x => !stratEligible(x));
       out.append(h('div', {}, h('p', { class: 'muted' }, `${myTurn() ? 'Your' : 'Opponent\'s'} turn · ${PHASES.find(p => p[0] === phase())?.[1]} phase`),
         h('div', { class: 'ds-sec' }, `AVAILABLE NOW (${ok.length})`),
-        ok.map(x => stratCard(x, { onUse: x2 => { useStrat(x2); s.close(); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : null })),
+        ok.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : samePhase(st.used?.[me]?.[x.name]) ? 'Used this phase' : null })),
         h('button', { class: 'btn ghost', onclick: () => { showAll = !showAll; draw(); } }, showAll ? 'Hide other stratagems' : `Show other stratagems (${rest.length})`),
-        showAll ? rest.map(x => stratCard(x, { onUse: x2 => { useStrat(x2); s.close(); } })) : null));
+        showAll ? rest.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); } })) : null));
     };
     draw();
     s.body.append(out);
@@ -431,6 +532,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const unitStrats = (armies[me].strats || []).filter(x => mem.some(m => (m.data.stratagems || []).includes(x.id)) || !x.detachmentId);
       const leaderAbilities = mem.slice(1).map(x => [x, x.data.abilities.filter(a => a.type !== 'Core' && a.type !== 'Faction' && a.type !== 'Wargear')]);
       const nowStrats = unitStrats.filter(stratEligible);
+      const usable = mem.flatMap(m => usableAbilities(m.data, m.wargear).map(a => ({ m, a })));
       clear(sh.body).append(h('div', { class: 'pad' },
         mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
         h('div', { class: 'ds-sec' }, 'THIS TURN'),
@@ -443,6 +545,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'ds-sec' }, `STRATAGEMS NOW (${nowStrats.length}) · ${cp(me)}CP`),
         h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (cp(me) < (+x.cp || 0) ? ' off' : ''), onclick: () => stratDetail(x, u) },
           h('div', { class: 'abox-top' }, h('b', {}, x.name), h('span', { class: 'cnt' }, x.cp + 'CP')), h('div', { class: 'abox-prof' }, x.phase)))),
+        usable.length ? [h('div', { class: 'ds-sec' }, 'ABILITIES & WARGEAR TO USE'), h('div', { class: 'aboxes' }, usable.map(({ m, a }) => {
+          const used = usedNow(s, m, a);
+          return h('button', { class: 'abox use-box' + (used ? ' off' : ''), onclick: () => useAbility(u, m, a) },
+            h('div', { class: 'abox-top' }, h('b', {}, (a.wargear ? '⚙ ' : '✦ ') + a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()), h('span', { class: 'cnt' }, a.once ? 'once per ' + a.once : '')),
+            mem.length > 1 ? h('div', { class: 'abox-prof' }, m.name) : null,
+            a.effects.length ? h('div', { class: 'abox-prof' }, a.effects.map(e => modsText(e.mods)).join(' · ')) : null,
+            used ? h('div', { class: 'why' }, `Already used${a.once === 'battle' ? ' this battle' : ''}`) : null);
+        }))] : null,
         leaderAbilities.some(([, a]) => a.length) ? [h('div', { class: 'ds-sec' }, 'LEADER / SUPPORT ABILITIES'),
           leaderAbilities.map(([x, list]) => list.map(a => h('div', { class: 'ab' }, h('b', {}, `${a.name} (${x.name}): `), h('span', { html: a.desc }))))] : null,
         h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(me, u, true),
@@ -453,9 +563,43 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     openSheetRefresh = draw;
     draw();
 
+    function usedNow(s, m, a) {
+      const k = m.uid + ':' + a.name, x = s.usedAb?.[k];
+      if (!x || !a.once) return false;
+      if (a.once === 'battle') return true;
+      if (a.once === 'round') return x.round === st.turn.round;
+      if (a.once === 'turn') return x.round === st.turn.round && x.active === st.turn.active;
+      return samePhase(x);
+    }
+    async function useAbility(unit, m, a) {
+      const s = unitState(me, unit.uid);
+      if (usedNow(s, m, a) && !await confirmBox(`${a.name} has already been used. Use it again anyway?`, 'Use anyway')) return;
+      const ok = await new Promise(res => {
+        const s2 = sheet(a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), { onClose: () => res(false) });
+        s2.body.append(h('div', { class: 'pad' }, h('div', { class: 'ab', html: a.desc }),
+          a.effects.length ? h('p', { class: 'muted' }, 'Applied automatically: ' + a.effects.map(e => modsText(e.mods)).join(' · ')) : null,
+          h('button', { class: 'btn big', onclick: () => { res(true); s2.el.remove(); } }, 'Use')));
+      });
+      if (!ok) return;
+      let friendly = unit, enemy = null;
+      if (a.targetFriendly) { friendly = await pickUnit(me, a.targetFriendly, `${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()}: choose a unit`); if (!friendly) return; }
+      if (a.effects.some(e => e.side === 'enemy')) { enemy = await pickUnit(opp, [], 'Choose the enemy unit'); if (!enemy) return; }
+      const ns = { ...s, usedAb: { ...(s.usedAb || {}), [m.uid + ':' + a.name]: stamp() } };
+      await room.update({ ...putUnit(me, unit.uid, ns), ...effectUpdate(a.name, a.desc.replace(/<[^>]*>/g, ' '), friendly, enemy, a.duration),
+        ...log(`${unit.name} used ${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()}${friendly && friendly !== unit ? ' on ' + friendly.name : ''}.`) });
+      toast(`${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()} used`);
+      if (a.heals) restoreModels(friendly, a);
+    }
+    function restoreModels(target, a) {
+      const s3 = sheet('Restore models: ' + target.name, { onClose: () => { openSheetRefresh = prevRefresh; } });
+      const prevRefresh = openSheetRefresh;
+      const draw = () => { clear(s3.body).append(h('div', { class: 'pad' }, h('p', { class: 'banner' }, 'Roll what the ability says (e.g. D3 wounds) and add wounds / return destroyed models with +.'), modelTracker(me, target, true), h('button', { class: 'btn big', onclick: () => s3.close() }, 'Done'))); };
+      openSheetRefresh = () => { prevRefresh && prevRefresh(); draw(); };
+      draw();
+    }
     function stratDetail(x, unit) {
       const s2 = sheet(x.name);
-      s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { useStrat(y, unit.name); s2.close(); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : null })));
+      s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { s2.close(); useStrat(y, unit); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : samePhase(st.used?.[me]?.[x.name]) ? 'Used this phase' : null })));
     }
 
     function pickProfile(unit, w, results, reason, extra) {
@@ -492,7 +636,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const hl = [];
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
-      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent', ...extra }); } },
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent',
+          effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(opp, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
+          rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
+          command: commandFor(me), ...extra }); } },
         h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
@@ -516,6 +663,6 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     });
   }
 
-  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); });
+  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); });
   setCleanup(() => { unsub && unsub(); room.close(); });
 }

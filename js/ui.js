@@ -182,3 +182,76 @@ export function initials(name) {
   const w = name.replace(/[^A-Za-z' ]/g, ' ').split(/\s+/).filter(x => x && !/^(of|the|in|with|and)$/i.test(x));
   return (w[0]?.[0] || '?') + (w[1]?.[0] || w[0]?.[1] || '');
 }
+
+/**
+ * Dice entry with the re-roll rules built in. Resolves with counts[1..6] of the final results.
+ *  n        — dice rolled (you can't enter more than this)
+ *  all      — every face is tappable and all n dice must be entered (saves, damage…);
+ *             otherwise only successes (plus dice you may re-roll) are tapped
+ *  success  — f => is this face a success; crit — f => critical
+ *  reroll   — f => may this face be re-rolled by an ability (e.g. 1s); null for none
+ *  command  — { available: () => bool, use: () => Promise<bool> } for Command Re-roll (one die)
+ *  tally    — counts => text under the pad; confirm — counts => button text
+ * A die can never be re-rolled more than once (core rules 01.05.02).
+ */
+export function rollEntry(host, { n, all = false, success, crit = () => false, reroll = null, label = () => '', command = null, tally, confirm, hint = '' }) {
+  return new Promise(resolve => {
+    const counts = [0, 0, 0, 0, 0, 0, 0];
+    const locked = [0, 0, 0, 0, 0, 0, 0];   // dice already re-rolled (Command Re-roll)
+    let mode = 'enter';                      // enter | pick | new | reroll
+    let cmdUsed = false, keep = null, need = 0;
+    const total = c => c.reduce((a, b) => a + b, 0);
+    const rerollable = () => (reroll ? [1, 2, 3, 4, 5, 6].reduce((s, f) => s + (reroll(f) ? counts[f] - locked[f] : 0), 0) : 0);
+    function draw() {
+      host.replaceChildren();
+      const cur = mode === 'reroll' ? keep.next : counts;
+      const max = mode === 'reroll' ? need : n;
+      const tappable = f => mode === 'new' || mode === 'reroll' || all || success(f) || (reroll && reroll(f)) ? true : false;
+      const pad = h('div', { class: 'dice-pad' + (mode === 'pick' ? ' picking' : '') });
+      for (let f = 1; f <= 6; f++) {
+        const ok = mode === 'pick' ? cur[f] - locked[f] > 0 : tappable(f);
+        const k = crit(f) ? 'crit' : (!success(f) ? 'miss' : '');
+        const btn = h('button', { class: `die ${ok ? '' : 'off'} ${k}`, type: 'button', 'aria-label': 'Die ' + f }, dieFace(f),
+          h('div', { class: 'die-count' }, cur[f] ? '×' + cur[f] : ''), h('div', { class: 'die-label' }, label(f)));
+        btn.classList.toggle('has', cur[f] > 0);
+        if (ok) tapHold(btn, () => {
+          if (mode === 'pick') { counts[f]--; mode = 'new'; return draw(); }
+          if (total(cur) >= max) { toast(`Only ${max} dice`); return; }
+          cur[f]++;
+          if (mode === 'new') { locked[f]++; mode = 'enter'; }
+          draw();
+        }, () => { if (mode === 'enter' || mode === 'reroll') { if (cur[f] > (mode === 'enter' ? locked[f] : 0)) { cur[f]--; draw(); } } });
+        pad.append(btn);
+      }
+      const msg = mode === 'pick' ? 'Command Re-roll: tap the die you are re-rolling'
+        : mode === 'new' ? 'Roll that die again and tap the new result'
+        : mode === 'reroll' ? `Re-roll ${need} dice and tap the new results (${total(keep.next)}/${need})` : '';
+      const ready = mode === 'reroll' ? total(keep.next) === need : mode === 'enter' && (!all || total(counts) === n);
+      const btns = h('div', { class: 'row gap nav-inline' });
+      if (mode === 'enter' && command && !cmdUsed && command.available() && total(counts) > 0)
+        btns.append(h('button', { class: 'btn ghost cmd-rr', type: 'button', onclick: async () => { if (await command.use()) { cmdUsed = true; mode = 'pick'; draw(); } } }, '↻ Command Re-roll (1CP)'));
+      btns.append(h('button', { class: 'btn grow', type: 'button', disabled: ready ? null : true, onclick: () => finish() },
+        mode === 'reroll' ? 'Use re-rolled dice' : (confirm ? confirm(counts) : 'Continue')));
+      host.append(...[
+        hint && mode === 'enter' ? h('p', { class: 'muted' }, hint) : null,
+        msg ? h('p', { class: 'rr-msg' }, msg) : null,
+        pad,
+        h('div', { class: 'tally' }, mode === 'reroll' ? `${need} dice to re-roll` : (tally ? tally(counts) : `${total(counts)} of ${n} dice`), all && mode === 'enter' && total(counts) !== n ? h('small', {}, ` · enter all ${n}`) : ''),
+        btns].filter(Boolean));
+    }
+    function finish() {
+      if (mode === 'reroll') {
+        const out = keep.base.map((c, f) => c + keep.next[f]);
+        return resolve(out);
+      }
+      const k = rerollable();
+      if (k > 0) {
+        const base = counts.map((c, f) => (reroll(f) ? locked[f] : c));
+        keep = { base, next: [0, 0, 0, 0, 0, 0, 0] }; need = k; mode = 'reroll';
+        return draw();
+      }
+      resolve(counts.slice());
+    }
+    draw();
+  });
+}

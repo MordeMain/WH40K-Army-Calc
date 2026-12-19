@@ -310,7 +310,10 @@ async function armyEditor(id) {
           bad.length ? h('div', { class: 'banner' }, `This loadout isn't allowed by the datasheet (${[...new Set(bad)].join(', ')}).`,
             h('button', { class: 'btn small', style: { marginTop: '8px' }, onclick: () => { au.wargear = defaultWargear(u, au.size); save(); draw(); } }, 'Reset to starting loadout')) : null,
           h('div', { class: 'hint' }, 'To take a special weapon, first unequip (−) the weapon it replaces.'),
-          u.weapons.map(w => gearRow(w.name, w.type === 'Melee' ? ' melee' : ` ${w.profiles[0].range}"`)),
+          u.weapons.filter((w, i, all) => all.findIndex(x => x.name === w.name) === i).map(w => {
+            const both = u.weapons.filter(x => x.name === w.name);   // e.g. Staff of light: one weapon, ranged and melee profiles
+            return gearRow(w.name, both.map(x => (x.type === 'Melee' ? ' melee' : ` ${x.profiles[0].range}"`)).join(' /'));
+          }),
           // non-weapon wargear (resurrection orb, icons, banners…) that this unit's options allow
           (() => {
             const items = wargearItems(u).filter(i => W.max(i.name) > 0 || counts[i.name]);
