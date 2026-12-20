@@ -35,8 +35,23 @@ function home() {
       photosDownloaded() ? null : h('button', { class: 'home-btn dl', onclick: () => downloadPhotos(() => home()) },
         h('span', { class: 'hb-ico' }, '⇩'), h('span', {}, h('b', {}, 'DOWNLOAD PHOTOS'), h('small', {}, 'Get the unit photos from your PC (same Wi-Fi)')))),
     h('div', { class: 'home-foot', id: 'upd' })));
-  loadIndex().then(i => { const u = document.getElementById('upd'); if (u) u.textContent = 'Data updated ' + i.updated.slice(0, 10); });
+  loadIndex().then(i => { const u = document.getElementById('upd'); if (u) u.textContent = `Data updated ${i.updated.slice(0, 10)} · app ${APP_VERSION}`; });
+  checkForUpdate();
 }
+
+// ---- make sure phones run the newest version (browsers keep old copies of the files) ----
+const APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || 'dev';
+async function checkForUpdate() {
+  try {
+    const html = await fetch('index.html?check=' + Date.now(), { cache: 'no-store' }).then(r => r.text());
+    const latest = (/name="app-version" content="(\w+)"/.exec(html) || [])[1];
+    if (!latest || latest === APP_VERSION || document.querySelector('.update-bar')) return;
+    document.getElementById('app').append(h('button', {
+      class: 'update-bar', onclick: () => { location.href = location.pathname + '?u=' + latest + location.hash; },
+    }, '⟳ A newer version is available — tap to update'));
+  } catch { /* offline */ }
+}
+window.addEventListener('focus', () => checkForUpdate());
 
 // ---------------- LIBRARY ----------------
 async function library() {

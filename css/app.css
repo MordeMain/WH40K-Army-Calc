@@ -473,3 +473,4 @@ body { font-size: 16px; font-weight: 600; }
 .wounds-left b { display: block; font-family: var(--robot); font-size: 20px; color: var(--text); }
 .wounds-left small { font-family: var(--robot); font-size: 9px; letter-spacing: .12em; color: var(--muted); text-transform: uppercase; }
 .abox.theirs-box { border-left-color: var(--red); }
+.update-bar { position: absolute; left: 10px; right: 10px; bottom: calc(14px + var(--safe-b)); z-index: 90; background: var(--orange); color: #140803; border: 0; padding: 14px; font-family: var(--robot); font-weight: 700; font-size: 12px; letter-spacing: .1em; box-shadow: var(--float-hi); }
