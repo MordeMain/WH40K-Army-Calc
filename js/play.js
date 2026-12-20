@@ -9,6 +9,7 @@ import { getPhoto, avatar } from './photos.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
 const MOVES = [['stationary', 'Stationary'], ['moved', 'Moved'], ['advanced', 'Advanced'], ['fellback', 'Fell back'], ['charged', 'Charged']];
+const ROLES = ['host', 'guest', 'p3'];   // turn order; a 3-player free-for-all adds 'p3'
 const other = r => (r === 'host' ? 'guest' : 'host');
 const SESSION = 'wh40k.game';
 
@@ -34,19 +35,25 @@ export async function playScreen({ shell, setCleanup }) {
     const s = sheet(army.name);
     const nameIn = h('input', { class: 'input', value: getPrefs().player || '', placeholder: 'Your name' });
     const codeIn = h('input', { class: 'input code-in', maxlength: 4, placeholder: 'CODE', autocapitalize: 'characters' });
+    let size = 2;
+    const sizeSeg = h('div', { class: 'seg' });
+    const drawSize = () => sizeSeg.replaceChildren(...[[2, '1 v 1'], [3, '3 players · free for all']].map(([v, l]) =>
+      h('button', { class: size === v ? 'on' : '', onclick: () => { size = v; drawSize(); } }, l)));
+    drawSize();
     s.body.append(h('div', { class: 'pad' },
       h('div', { class: 'field' }, h('label', {}, 'Player name'), nameIn),
-      h('button', { class: 'btn big', onclick: async () => { setPrefs({ player: nameIn.value.trim() }); s.close(); await host(army, nameIn.value.trim() || 'Player 1'); } }, 'Create game'),
+      h('div', { class: 'field' }, h('label', {}, 'New game'), sizeSeg),
+      h('button', { class: 'btn big', onclick: async () => { setPrefs({ player: nameIn.value.trim() }); s.close(); await host(army, nameIn.value.trim() || 'Player 1', size); } }, 'Create game'),
       h('div', { class: 'or' }, 'or join your opponent'),
       h('div', { class: 'row gap' }, codeIn, h('button', { class: 'btn', onclick: async () => { setPrefs({ player: nameIn.value.trim() }); const c = codeIn.value.trim().toUpperCase(); if (c.length !== 4) return toast('Enter the 4-letter code'); s.close(); await join(army, nameIn.value.trim() || 'Player 2', c); } }, 'Join'))));
   }
 
-  async function host(army, name) {
+  async function host(army, name, size = 2) {
     const code = newCode();
     const room = await openRoom(code);
     const snap = await snapshot(army);
     await room.set({
-      created: Date.now(), status: 'waiting',
+      created: Date.now(), status: 'waiting', size,
       players: { host: { name, army: JSON.stringify(snap), cp: 0 } },
       turn: { active: 'host', round: 1, phase: 'command', first: 'host' },
       units: { host: initUnits(snap) },
@@ -60,18 +67,25 @@ export async function playScreen({ shell, setCleanup }) {
     const room = await openRoom(code);
     const st = await room.get();
     if (!st) { room.close(); return toast('No game with code ' + code); }
-    if (st.players?.guest) { room.close(); return toast('That game already has two players'); }
+    const size = st.size || 2;
+    const role = ROLES.slice(1, size).find(r => !st.players?.[r]);
+    if (!role) { room.close(); return toast(`That game already has ${size} players`); }
     const snap = await snapshot(army);
-    await room.update({
-      'players/guest': { name, army: JSON.stringify(snap), cp: 1 + (hasCPWarlord(snap) ? 1 : 0) },
-      'players/host/cp': 1 + (hasCPWarlord(JSON.parse(st.players.host.army)) ? 1 : 0),
-      'units/guest': initUnits(snap),
-      status: 'playing',
-      ['log/' + Date.now()]: { t: Date.now(), text: `${name} joined. Battle round 1 — both players gain 1CP.` },
-    });
+    const upd = { [`players/${role}`]: { name, army: JSON.stringify(snap), cp: 0 }, [`units/${role}`]: initUnits(snap) };
+    const joined = ROLES.filter(r => st.players?.[r]).length + 1;
+    if (joined >= size) {   // everyone is in: battle round 1, every player gains 1CP (+1 for a Warlord with that ability)
+      for (const r of ROLES.slice(0, size)) {
+        const cpStart = 1 + (hasCPWarlord(r === role ? snap : JSON.parse(st.players[r].army)) ? 1 : 0);
+        if (r === role) upd[`players/${role}`].cp = cpStart;   // can't also write players/<role>/cp in the same update
+        else upd[`players/${r}/cp`] = cpStart;
+      }
+      upd.status = 'playing';
+      upd['log/' + Date.now()] = { t: Date.now(), text: `${name} joined. Battle round 1 — every player gains 1CP.` };
+    } else upd['log/' + Date.now()] = { t: Date.now(), text: `${name} joined (${joined}/${size}).` };
+    await room.update(upd);
     room.close();
-    sessionStorage.setItem(SESSION, JSON.stringify({ code, role: 'guest' }));
-    gameScreen(code, 'guest', { shell, setCleanup });
+    sessionStorage.setItem(SESSION, JSON.stringify({ code, role }));
+    gameScreen(code, role, { shell, setCleanup });
   }
 }
 
@@ -126,14 +140,20 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   function parse() {
     if (!st) return;
-    for (const r of ['host', 'guest']) {
+    for (const r of ROLES) {
       const p = st.players?.[r];
       if (p?.army && (!armies[r] || armies[r]._raw !== p.army)) { armies[r] = JSON.parse(p.army); armies[r]._raw = p.army; }
       units[r] = {};
       for (const [k, v] of Object.entries(st.units?.[r] || {})) units[r][k] = JSON.parse(v);
     }
   }
-  const me = role, opp = other(role);
+  const me = role;
+  let opp = other(role);   // the opponent currently shown / aimed at (switchable in 3-player games)
+  const roles = () => ROLES.filter(r => st?.players?.[r]);
+  const opps = () => roles().filter(r => r !== me);
+  const ffa = () => (st?.size || 2) > 2;
+  const nameOf = r => st?.players?.[r]?.name || 'Player';
+  const syncOpp = () => { const o = opps(); if (!o.includes(opp)) opp = view.focus && o.includes(view.focus) ? view.focus : (o[0] || opp); };
   const myTurn = () => st?.turn?.active === me;
   const phase = () => st?.turn?.phase || 'command';
   const cp = r => st?.players?.[r]?.cp ?? 0;
@@ -280,13 +300,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
   /** Pick a unit for a stratagem/ability; units matching the keywords first, the rest under "Other units". */
   function pickUnit(role, alts, title, { exclude } = {}) {
+    const rs = Array.isArray(role) ? role : [role];   // several roles = units of every opponent
     return new Promise(res => {
       let done = false;
       const s = sheet(title, { onClose: () => { if (!done) res(null); } });
-      const all = unitList(role).filter(u => (unitState(role, u.uid)?.models || []).some(m => m.w > 0) && u.uid !== exclude);
+      const all = rs.flatMap(r => unitList(r).filter(u => (unitState(r, u.uid)?.models || []).some(m => m.w > 0) && u.uid !== exclude).map(u => ({ ...u, _role: r, name: rs.length > 1 ? `${u.name} · ${nameOf(r)}` : u.name })));
       const fits = u => membersOf(u).some(m => matchesKeywords(m.data, alts));
       const item = u => h('button', { class: 'list-item', onclick: () => { done = true; s.close(); res(u); } },
-        h('div', { class: 'li-badge' + (role === opp ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)));
+        h('div', { class: 'li-badge' + (u._role !== me ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)));
       const yes = all.filter(fits), no = all.filter(u => !fits(u));
       s.body.append(h('div', {},
         alts && alts.length ? h('p', { class: 'muted pad' }, 'Eligible: ' + alts.join(' / ')) : null,
@@ -297,7 +318,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
   /** Record an effect (stratagem or ability) so attacks pick it up automatically while it lasts. */
   function effectUpdate(name, effectText, friendly, enemy, until) {
-    const items = parseEffects(effectText).map(e => ({ role: e.side === 'enemy' ? opp : me, uid: e.side === 'enemy' ? enemy?.uid : friendly?.uid, when: e.when, filter: e.filter, mods: e.mods }))
+    const items = parseEffects(effectText).map(e => ({ role: e.side === 'enemy' ? (enemy?._role || opp) : me, uid: e.side === 'enemy' ? enemy?.uid : friendly?.uid, when: e.when, filter: e.filter, mods: e.mods }))
       .filter(it => it.uid);
     const id = 'e' + Date.now() + Math.floor(Math.random() * 1000);
     return { [`effects/${id}`]: { name, by: me, until, set: stamp(), items, text: effectText, unit: friendly?.uid || enemy?.uid || null } };
@@ -369,9 +390,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   function renderWaiting() {
     clear(app).append(h('div', { class: 'waiting' },
       h('div', { class: 'spinner' }),
-      h('div', { class: 'muted' }, 'Waiting for your opponent…'),
+      h('div', { class: 'muted' }, ffa() ? `Waiting for players… ${roles().length}/${st.size}` : 'Waiting for your opponent…'),
       h('div', { class: 'big-code' }, code),
-      h('p', { class: 'muted' }, 'Tell your opponent to open Play, choose their army and join with this code.'),
+      h('p', { class: 'muted' }, ffa() ? 'Tell the other two players to open Play, choose their army and join with this code.' : 'Tell your opponent to open Play, choose their army and join with this code.'),
+      ffa() ? h('div', { class: 'muted' }, 'In: ' + roles().map(nameOf).join(', ')) : null,
       !online ? h('p', { class: 'banner' }, 'Test mode: open this app in another tab and join with the code.') : null,
       h('div', { class: 'muted' }, 'Your army: ' + (armies[me]?.name || '')),
       h('button', { class: 'btn ghost', onclick: async () => { if (await confirmBox('Cancel this game?', 'Cancel game')) { await room.set(null); leave(); } } }, 'Cancel')));
@@ -392,7 +414,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
     const mem = membersOf(u);
     const leaders = mem.slice(1);
-    return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u)) },
+    return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u, r)) },
       h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, photoOf(mem[0]))),
       h('div', { class: 'tile-name' }, mem[0].name),
       mem.some(m => m.warlord) ? h('span', { class: 'tile-wl', title: 'Warlord' }, '♛') : null,
@@ -417,14 +439,34 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'mid-row' },
           h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Strat', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
           h('button', { class: 'btn fx-btn', onclick: () => buffSheet() }, '⚑ FX'),
-          h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : 'OPPONENT\'S TURN')),
+          h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : ffa() ? `${nameOf(t.active).toUpperCase()}'S TURN` : 'OPPONENT\'S TURN')),
           !myTurn() ? h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')
             : nextPhase() ? h('button', { class: 'btn end-btn next', onclick: () => room.update({ 'turn/phase': nextPhase()[0] }) }, h('span', {}, 'NEXT PHASE'), h('small', {}, '→ ' + nextPhase()[1]))
             : h('button', { class: 'btn end-btn', onclick: endTurn }, 'END TURN')),
         myTurn() ? h('button', { class: 'menu-link', onclick: gameMenu }, 'Game menu · log · CP') : null),
+      ffa() && !view.focus ? opponentPicker() :
       h('section', { class: 'half theirs' },
-        h('div', { class: 'half-head' }, h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')), h('span', { class: 'cp-pill' }, cp(opp) + ' CP')),
+        h('div', { class: 'half-head' },
+          h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')),
+          h('span', { class: 'row gap' }, h('span', { class: 'cp-pill' }, cp(opp) + ' CP'),
+            ffa() ? h('button', { class: 'cycle-btn', 'aria-label': 'Switch opponent', onclick: () => { const o = opps(); opp = o[(o.indexOf(opp) + 1) % o.length]; view.focus = opp; renderGame(); } }, '⟳') : null)),
         h('div', { class: 'tiles' }, unitList(opp).map(u => unitTile(opp, u))))));
+  }
+
+  /** 3-player games: the bottom half shows one icon per opponent (their Warlord); tap one to see that army. */
+  function opponentPicker() {
+    return h('section', { class: 'half theirs' },
+      h('div', { class: 'half-head' }, h('b', {}, 'OPPONENTS'), h('span', { class: 'muted' }, 'tap an army')),
+      h('div', { class: 'opp-pick' }, opps().map(r => {
+        const a = armies[r];
+        const wl = (a?.units || []).flatMap(u => membersOf(u)).find(m => m.warlord) || membersOf((a?.units || [])[0] || { members: [] })[0];
+        const alive = unitList(r).filter(u => (unitState(r, u.uid)?.models || []).some(m => m.w > 0)).length;
+        return h('button', { class: 'opp-card' + (st.turn.active === r ? ' active' : ''), onclick: () => { view.focus = r; opp = r; renderGame(); } },
+          h('div', { class: 'opp-badge' }, wl ? avatar(wl.data?.name || wl.name, photoOf(wl)) : initials(a?.factionName || '?')),
+          h('b', {}, nameOf(r)), h('small', {}, a?.factionName || ''),
+          h('div', { class: 'opp-meta' }, `${cp(r)} CP · ${alive}/${unitList(r).length} units`),
+          st.turn.active === r ? h('div', { class: 'flag fx' }, 'THEIR TURN') : null);
+      })));
   }
 
   /** Is this player's Warlord (with a "gain 1CP" ability) still on the battlefield? */
@@ -442,18 +484,19 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   async function endTurn() {
     if (!await confirmBox('End your turn? Your opponent\'s turn starts and both players gain 1CP (Gain Core CP).', 'End turn')) return;
-    const next = opp;
+    const order = roles();
+    const next = order[(order.indexOf(me) + 1) % order.length];
     let round = st.turn.round;
     if (next === (st.turn.first || 'host')) round++;
     const newRound = round !== st.turn.round;
     const bonus = r => (newRound && warlordCPAlive(r) ? 1 : 0);
-    const wlNote = ['host', 'guest'].filter(r => bonus(r)).map(r => `${st.players[r].name} +1CP (Warlord)`).join(', ');
+    const wlNote = roles().filter(r => bonus(r)).map(r => `${st.players[r].name} +1CP (Warlord)`).join(', ');
     const upd = {
       'turn/active': next, 'turn/phase': 'command', 'turn/round': round,
-      'players/host/cp': cp('host') + 1 + bonus('host'), 'players/guest/cp': cp('guest') + 1 + bonus('guest'),
-      ...log(`${st.players[me].name} ended their turn. ${newRound ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — both players gain 1CP.${wlNote ? ' ' + wlNote + '.' : ''}`),
+      ...Object.fromEntries(roles().map(r => [`players/${r}/cp`, cp(r) + 1 + bonus(r)])),
+      ...log(`${st.players[me].name} ended their turn. ${newRound ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — ${roles().length > 2 ? 'every player gains' : 'both players gain'} 1CP.${wlNote ? ' ' + wlNote + '.' : ''}`),
     };
-    for (const r of ['host', 'guest']) for (const [uid, s] of Object.entries(units[r] || {})) {
+    for (const r of roles()) for (const [uid, s] of Object.entries(units[r] || {})) {
       Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary' }));
     }
     await room.update(upd);
@@ -466,9 +509,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     s.body.append(h('div', { class: 'pad' },
       h('button', { class: 'btn danger', style: { width: '100%', marginBottom: '6px' }, onclick: () => { s.close(); endGame(); } }, 'End game'),
       h('div', { class: 'field' }, h('label', {}, 'Your CP (manual adjust)'), stepper(cp(me), { min: 0, max: 99, onChange: v => room.update({ [`players/${me}/cp`]: v }) })),
-      st.turn.round === 1 && st.turn.phase === 'command' ? h('button', {
-        class: 'btn ghost', onclick: async () => { s.close(); await room.update({ 'turn/active': opp, 'turn/first': opp, ...log(`${st.players[opp].name} takes the first turn.`) }); },
-      }, 'Opponent goes first (roll-off)') : null,
+      st.turn.round === 1 && st.turn.phase === 'command' ? opps().map(o => h('button', {
+        class: 'btn ghost', style: { width: '100%', marginBottom: '6px' }, onclick: async () => {
+          s.close();
+          // turn order follows host → guest → p3 from whoever won the roll-off
+          await room.update({ 'turn/active': o, 'turn/first': o, ...log(`${st.players[o].name} takes the first turn.`) });
+        },
+      }, `${nameOf(o)} goes first (roll-off)`)) : null,
       h('div', { class: 'ds-sec' }, 'ACTIVE EFFECTS'),
       liveEffects().length ? liveEffects().map(([, e]) => h('div', { class: 'log' }, h('b', {}, e.name), ` (${st.players[e.by]?.name}, until ${e.until === 'phase' ? 'end of phase' : e.until === 'turn' ? 'end of turn' : e.until === 'nextCommand' ? 'their next turn' : 'end of battle'}): `,
         (e.items || []).length ? e.items.map(it => `${unitList(it.role).find(u => u.uid === it.uid)?.name || 'unit'} — ${modsText(it.mods)}`).join('; ') : h('span', { class: 'muted' }, e.text.slice(0, 160)))) : h('p', { class: 'muted' }, 'None right now.'),
@@ -523,7 +570,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const fx = parseEffects(text);
     const st2 = {
       tag: status || (src.from === 'custom' ? '' : src.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()),
-      side: /\benemy\b/i.test(text) || status ? opp : me,
+      side: /\benemy\b/i.test(text) || status ? opp : me,   // any player's army in 3-player games
       until: status ? 'removed' : 'turn',
       attacked: Object.assign({}, ...fx.filter(e => e.when === 'attacked').map(e => e.mods)),
       attacking: Object.assign({}, ...fx.filter(e => e.when === 'attacking').map(e => e.mods)),
@@ -540,14 +587,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       clear(s.body).append(h('div', { class: 'pad' },
         text ? h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Rules text')), h('div', { class: 'ab', html: src.desc })) : null,
         h('div', { class: 'field' }, h('label', {}, 'Status name (shown on the units)'), h('input', { class: 'input', value: st2.tag, placeholder: 'e.g. Afflicted', oninput: e => { st2.tag = e.target.value; } })),
-        h('div', { class: 'field' }, h('label', {}, 'Affects'), h('div', { class: 'seg' },
-          h('button', { class: st2.side === opp ? 'on' : '', onclick: () => { st2.side = opp; st2.units.clear(); draw(); } }, 'Enemy units'),
+        h('div', { class: 'field' }, h('label', {}, 'Affects'), h('div', { class: 'seg wrap' },
+          ...opps().map(o => h('button', { class: st2.side === o ? 'on' : '', onclick: () => { st2.side = o; st2.units.clear(); draw(); } }, opps().length > 1 ? nameOf(o) : 'Enemy units')),
           h('button', { class: st2.side === me ? 'on' : '', onclick: () => { st2.side = me; st2.units.clear(); draw(); } }, 'Your units'))),
         h('div', { class: 'field' }, h('label', {}, `Units (${st2.units.size} selected)`),
           h('div', { class: 'chips' }, h('button', { class: 'chip', onclick: () => { units.forEach(u => st2.units.add(u.uid)); draw(); } }, 'Select all'), h('button', { class: 'chip', onclick: () => { st2.units.clear(); draw(); } }, 'None')),
           h('div', { class: 'list unit-pick' }, units.map(u => h('label', { class: 'list-item check' },
             h('input', { type: 'checkbox', checked: st2.units.has(u.uid), onchange: e => { e.target.checked ? st2.units.add(u.uid) : st2.units.delete(u.uid); draw(); } }),
-            h('div', { class: 'li-badge' + (st2.side === opp ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)))))),
+            h('div', { class: 'li-badge' + (st2.side !== me ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name)))))),
         h('div', { class: 'field' }, h('label', {}, 'When these units are attacked'), h('div', { class: 'chips' }, QUICK.attacked.map(q => chip('attacked', q)))),
         h('div', { class: 'field' }, h('label', {}, 'When these units attack'), h('div', { class: 'chips' }, QUICK.attacking.map(q => chip('attacking', q)))),
         h('div', { class: 'field' }, h('label', {}, 'Lasts'), h('div', { class: 'seg wrap' }, [['phase', 'Phase'], ['turn', 'Turn'], ['nextCommand', 'My next turn'], ['removed', 'Until removed']].map(([v, l]) =>
@@ -602,7 +649,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const tg = stratTargets(p.target);
     let friendly = null, enemy = null;
     if (tg.friendly) { friendly = preset || await pickUnit(me, tg.friendly, `${s.name}: choose your unit`); if (!friendly) return; }
-    if (tg.enemy) { enemy = await pickUnit(opp, tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
+    if (tg.enemy) { enemy = await pickUnit(opps(), tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
     if (friendly && samePhase(st.targeted?.[me]?.[friendly.uid]) && !await confirmBox(`${friendly.name} was already targeted by one of your stratagems this phase. Use it anyway (only if a rule allows it)?`, 'Use anyway')) return;
     const upd = {
       [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${key}`]: stamp(),
@@ -659,7 +706,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   /** Stratagems that roll dice for mortal wounds (Explosives, Crushing Impact…). */
   async function mortalRoll(unit, action, name, enemy) {
-    enemy = enemy || await pickUnit(opp, [], `${name}: choose the enemy unit`);
+    enemy = enemy || await pickUnit(opps(), [], `${name}: choose the enemy unit`);
     if (!enemy) return;
     const T = Math.max(...membersOf(unit).map(m => parseInt(m.data.models[0]?.T) || 0));
     let dice = action.dice === 'T' ? T : typeof action.dice === 'number' ? action.dice : 6;
@@ -685,9 +732,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           }
           if (action.cap) mw = Math.min(mw, action.cap);
           const self = action.selfOn1 ? c[1] : 0;
-          const ts = unitState(opp, enemy.uid), us = unitState(me, unit.uid);
+          const eRole = enemy._role || opp;
+          const ts = unitState(eRole, enemy.uid), us = unitState(me, unit.uid);
           const resE = applyMortals(ts.models, mw), resS = applyMortals(us.models, self);
-          await room.update({ ...stateUpdates(opp, enemy, { ...ts, models: resE.models }), ...(self ? stateUpdates(me, unit, { ...us, models: resS.models }) : {}),
+          await room.update({ ...stateUpdates(eRole, unitList(eRole).find(x => x.uid === enemy.uid) || enemy, { ...ts, models: resE.models }), ...(self ? stateUpdates(me, unit, { ...us, models: resS.models }) : {}),
             ...log(`${name}: ${enemy.name} suffers ${mw} mortal wound(s)${self ? `, ${unit.name} suffers ${self}` : ''}.`) });
           clear(sh.body).append(h('div', { class: 'pad' }, h('div', { class: 'res-big' },
             h('div', {}, h('b', {}, String(mw)), h('small', {}, 'mortal wounds')), h('div', {}, h('b', {}, String(resE.killed)), h('small', {}, 'models slain')),
@@ -732,11 +780,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       h('div', { class: 'models' }, s.models.map((m, i) => ((m.m ?? 0) === mi ? card(m, i) : null)).filter(Boolean))]));
   }
 
-  function enemyUnitSheet(u) {
+  function enemyUnitSheet(u, owner = opp) {
     const s = sheet(u.name, { full: true, onClose: () => { openSheetRefresh = null; } });
     const draw = () => {
       clear(s.body).append(
-        h('div', { class: 'pad' }, h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data)), h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true), enhancements(u)),
+        h('div', { class: 'pad' }, h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data)), h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(owner, u, true), enhancements(u)),
         ...membersOf(u).map(x => datasheet(x.data, { counts: x.wargear })));
     };
     openSheetRefresh = draw;
@@ -830,7 +878,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (!ok) return;
       let friendly = unit, enemy = null;
       if (a.targetFriendly) { friendly = await pickUnit(me, a.targetFriendly, `${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()}: choose a unit`); if (!friendly) return; }
-      if (a.effects.some(e => e.side === 'enemy')) { enemy = await pickUnit(opp, [], 'Choose the enemy unit'); if (!enemy) return; }
+      if (a.effects.some(e => e.side === 'enemy')) { enemy = await pickUnit(opps(), [], 'Choose the enemy unit'); if (!enemy) return; }
       const ns = { ...s, usedAb: { ...(s.usedAb || {}), [m.uid + ':' + a.name]: stamp() } };
       await room.update({ ...putUnit(me, unit.uid, ns), ...effectUpdate(a.name, a.desc.replace(/<[^>]*>/g, ' '), friendly, enemy, a.duration),
         ...log(`${unit.name} used ${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()}${friendly && friendly !== unit ? ' on ' + friendly.name : ''}.`) });
@@ -874,30 +922,33 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   function targetPicker(unit, w, p, extra) {
     const s = sheet('Select target');
-    const list = unitList(opp);
-    s.body.append(h('div', { class: 'list' }, list.map(t => {
-      const ts = unitState(opp, t.uid);
+    // focused opponent first; in 3-player games the other opponent's units are listed too
+    const owners = [opp, ...opps().filter(r => r !== opp)];
+    s.body.append(h('div', { class: 'list' }, owners.flatMap(tRole => [owners.length > 1 ? h('div', { class: 'group-title' }, nameOf(tRole) + ' · ' + (armies[tRole]?.factionName || '')) : null,
+      ...unitList(tRole).map(t => {
+      const ts = unitState(tRole, t.uid);
       const alive = ts.models.filter(m => m.w > 0).length;
       const d = unitDefence(t, ts);
       const ab = activeAbilities(p, d.kws);
       const hl = [];
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
-      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent',
-          effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(opp, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: args => apply({ ...args, targetRole: tRole }), ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
+          effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
           rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
-          command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(opp, t.uid),
-          tagNotes: unitTags(opp, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
+          command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
+          tagNotes: unitTags(tRole, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
             .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
           ...extra }); } },
         h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))),
         h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
           hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
-    })));
+    })])));
   }
 
-  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key }) {
+  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole }) {
+    const tr = targetRole || opp;
     const a = unitState(me, unit.uid);
     const melee = weapon.type === 'Melee';
     const na = { ...a };
@@ -905,14 +956,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (melee) na.struck = [...new Set([...(a.struck || []), key])];
     else na.fired = [...new Set([...(a.fired || []), key])];
     if (oneShot) na.oneShot = [...new Set([...(a.oneShot || []), key])];
-    const ts = unitState(opp, target.uid);
+    const ts = unitState(tr, target.uid);
     await room.update({
       ...putUnit(me, unit.uid, na),
-      ...stateUpdates(opp, target, { ...ts, models: newTargetModels }),
+      ...stateUpdates(tr, target, { ...ts, models: newTargetModels }),
       ...log(`${unit.name} → ${target.name} with ${weapon.name}${weapon.profiles.length > 1 ? ' (' + profile.name + ')' : ''}: ${summary}`),
     });
   }
 
-  const unsub = room.subscribe(s => { st = s; parse(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); setTimeout(checkSpecialLosses, 300); });
+  const unsub = room.subscribe(s => { st = s; parse(); syncOpp(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); setTimeout(checkSpecialLosses, 300); });
   setCleanup(() => { unsub && unsub(); room.close(); });
 }
