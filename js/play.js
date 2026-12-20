@@ -3,7 +3,7 @@ import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getPrefs, setPrefs } from './store.js';
 import { openRoom, newCode, online } from './sync.js';
 import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft, specialCarriers,
-  stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText } from './rules.js';
+  stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText, stratAction, applyMortals, unitTips } from './rules.js';
 import { attackWizard } from './attack.js';
 import { getPhoto, avatar } from './photos.js';
 
@@ -219,6 +219,16 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     };
     s.body.append(h('div', { class: 'pad' },
       h('div', { class: 'def-from' }, h('b', {}, q.attacker), ` attacks your `, h('b', {}, q.target), q.weapon ? ` with ${q.weapon}` : ''),
+      (() => {   // how much the unit can still take
+        const us = unitState(me, q.uid);
+        if (!us) return null;
+        const alive = us.models.filter(m => m.w > 0);
+        const hurt = alive.find(m => m.w < m.W && !m.char) || alive.find(m => m.w < m.W);
+        return h('div', { class: 'wounds-left' },
+          h('div', {}, h('b', {}, `${alive.length}/${us.models.length}`), h('small', {}, 'models')),
+          h('div', {}, h('b', {}, String(alive.reduce((t, m) => t + m.w, 0))), h('small', {}, 'wounds left')),
+          h('div', {}, h('b', {}, hurt ? `${hurt.w}/${hurt.W}` : `${alive[0]?.W ?? 0}`), h('small', {}, hurt ? 'wounded model' : 'W per model')));
+      })(),
       h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, q.n), h('span', {}, save ? ' dice · save on ' : ' dice · ignore on '), h('span', { class: 'big-n' }, q.need + '+')),
       (q.notes || []).map(n => h('p', { class: 'muted' }, n)),
       q.banner ? h('p', { class: 'banner' }, q.banner) : null,
@@ -569,6 +579,18 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const phOk = !s.phase || /any phase/i.test(s.phase) || s.phase.toLowerCase().includes(ph === 'movement' ? 'movement' : ph);
     return turnOk && phOk;
   }
+  /** Why a stratagem can't be used right now (no eligible units, CP, used this phase), or '' if it can. */
+  function stratBlocked(s, forUnit = null) {
+    if (cp(me) < (+s.cp || 0)) return 'Not enough CP';
+    if (samePhase(st.used?.[me]?.[s.name])) return 'Used this phase';
+    const tg = stratTargets(stratParts(s.desc).target);
+    if (tg.friendly && tg.friendly.length) {
+      const units = forUnit ? [forUnit] : unitList(me);
+      const ok = units.some(u => (unitState(me, u.uid)?.models || []).some(m => m.w > 0) && membersOf(u).some(m => matchesKeywords(m.data, tg.friendly)));
+      if (!ok) return `No eligible unit (${tg.friendly.join(' / ')})`;
+    }
+    return '';
+  }
   async function useStrat(s, preset) {
     const cost = +s.cp || 0;
     if (cp(me) < cost) return toast('Not enough CP');
@@ -589,8 +611,93 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     };
     if (friendly) upd[`targeted/${me}/${friendly.uid}`] = stamp();
     await room.update(upd);
-    const fx = parseEffects(p.effect);
-    toast(`${s.name}: −${cost}CP${fx.length ? ' · ' + fx.map(e => modsText(e.mods)).join(', ') : ''}`, 2800);
+    toast(`${s.name}: −${cost}CP`);
+    const action = stratAction(p.effect);
+    if (action && friendly && (action.type === 'shoot' || action.type === 'fight')) return actionAttack(friendly, action, s.name);
+    if (action && action.type === 'mortal' && friendly) return mortalRoll(friendly, action, s.name, enemy);
+    effectSummary(s.name, p.effect, friendly, enemy);
+  }
+
+  /** After an effect stratagem: show which units it affects and what changes. */
+  function effectSummary(name, effectText, friendly, enemy) {
+    const fx = parseEffects(effectText);
+    const dur = { phase: 'until the end of this phase', turn: 'until the end of the turn', nextCommand: 'until your next turn', battle: 'until the end of the battle' }[effectDuration(effectText)];
+    const s2 = sheet(name);
+    const unitFor = e => (e.side === 'enemy' ? enemy : friendly);
+    s2.body.append(h('div', { class: 'pad' },
+      fx.length ? h('div', { class: 'aboxes' }, fx.filter(e => unitFor(e)).map(e => h('div', { class: 'abox' + (e.side === 'enemy' ? ' theirs-box' : '') },
+        h('div', { class: 'abox-top' }, h('b', {}, unitFor(e).name), h('span', { class: 'cnt' }, e.side === 'enemy' ? 'ENEMY' : 'YOURS')),
+        h('div', { class: 'abox-prof' }, `${e.when === 'attacked' ? 'When attacked' : 'When attacking'}${e.filter ? ` (${e.filter})` : ''}: ${modsText(e.mods)}`)))) : null,
+      fx.length ? h('p', { class: 'muted' }, `Applied automatically to attacks ${dur}.`) : h('p', { class: 'muted' }, `${friendly ? friendly.name + ': ' : ''}this effect isn't something the app applies to dice — follow it on the table:`),
+      h('div', { class: 'ab' }, effectText),
+      h('button', { class: 'btn big', onclick: () => s2.close() }, 'OK')));
+  }
+
+  /** Stratagems that let a unit shoot or fight (e.g. Fire Overwatch): pick a weapon, then the target, then roll. */
+  function actionAttack(unit, action, name) {
+    const s = unitState(me, unit.uid);
+    const mem = membersOf(unit);
+    const isMV = mem.some(x => defence(x.data).isMV);
+    const melee = action.type === 'fight';
+    const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0), s.lost?.[mi] || {}));
+    const boxes = mem.flatMap((x, mi) => x.data.weapons.filter(w => melee === (w.type === 'Melee')).filter(w => (left[mi][w.name] ?? 0) > 0)
+      .map(w => ({ x, mi, w, count: left[mi][w.name] })));
+    const sh = sheet(`${name}: choose a weapon`);
+    sh.body.append(h('div', { class: 'pad' },
+      action.snap ? h('p', { class: 'banner' }, 'Snap shooting: each attack only hits on an unmodified 6 (not a critical hit), no hit re-rolls, and the target must be visible and within 24".') : null,
+      boxes.length ? h('div', { class: 'aboxes' }, boxes.map(({ x, mi, w, count }) => h('button', { class: 'abox', onclick: () => {
+        sh.close();
+        const extra = { key: `${mi}:${w.name}`, count, isMV, by: mem.length > 1 ? x.name : '', snap: !!action.snap, forced: true };
+        if (w.profiles.length === 1) return targetPicker(unit, w, w.profiles[0], extra);
+        const s2 = sheet('Choose profile: ' + w.name);
+        s2.body.append(h('div', { class: 'aboxes pad' }, w.profiles.map(p => h('button', { class: 'abox', onclick: () => { s2.close(); targetPicker(unit, w, p, extra); } },
+          h('b', {}, p.name), h('div', { class: 'abox-prof' }, `${p.range}" · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`)))));
+      } },
+        h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count)),
+        w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`))))) : h('p', { class: 'muted' }, `${unit.name} has no ${melee ? 'melee' : 'ranged'} weapons left.`)));
+  }
+
+  /** Stratagems that roll dice for mortal wounds (Explosives, Crushing Impact…). */
+  async function mortalRoll(unit, action, name, enemy) {
+    enemy = enemy || await pickUnit(opp, [], `${name}: choose the enemy unit`);
+    if (!enemy) return;
+    const T = Math.max(...membersOf(unit).map(m => parseInt(m.data.models[0]?.T) || 0));
+    let dice = action.dice === 'T' ? T : typeof action.dice === 'number' ? action.dice : 6;
+    const sh = sheet(name, { full: true });
+    const host = h('div');
+    const draw = () => {
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'atk-line' }, h('span', { class: 'atk-k' }, 'YOU'), unit.name, h('span', { class: 'atk-k theirs', style: { marginLeft: '8px' } }, 'TARGET'), enemy.name),
+        action.dice === 'T' || action.dice === 'ask' ? h('div', { class: 'field' }, h('label', {}, action.dice === 'T' ? "Dice to roll (the model's Toughness)" : 'Dice to roll'), stepper(dice, { min: 1, max: 20, onChange: v => { dice = v; draw(); } })) : null,
+        h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, dice), h('span', {}, ' D6 · mortal wound on '), h('span', { class: 'big-n' }, action.need + '+')),
+        action.selfOn1 ? h('p', { class: 'banner' }, `Each 1 inflicts 1 mortal wound on ${unit.name}.`) : null,
+        action.cap ? h('p', { class: 'muted' }, `Maximum ${action.cap} mortal wounds.`) : null,
+        host));
+      rollEntry(host, { n: dice, all: true, success: f => f >= action.need, label: f => (f >= action.need ? 'wound' : f === 1 && action.selfOn1 ? 'ouch' : ''), command: commandFor(me),
+        tally: c => `Successes: ${c.reduce((t, k, f) => t + (f >= action.need ? k : 0), 0)}${action.selfOn1 ? ` · 1s: ${c[1]}` : ''}`, confirm: () => 'Apply' })
+        .then(async c => {
+          const hits = c.reduce((t, k, f) => t + (f >= action.need ? k : 0), 0);
+          let mw = action.per === '1' ? hits : hits * (action.per === 'D3' ? 2 : 3.5);
+          if (action.per !== '1' && hits) {
+            const tot = await new Promise(res => { let v = Math.round(mw); const s3 = sheet('Mortal wounds rolled', { onClose: () => res(v) });
+              s3.body.append(h('div', { class: 'pad' }, h('p', {}, `Roll ${hits} × ${action.per} and enter the total.`), stepper(v, { min: 0, max: 99, onChange: x => { v = x; } }), h('button', { class: 'btn big', onclick: () => s3.close() }, 'Apply'))); });
+            mw = tot;
+          }
+          if (action.cap) mw = Math.min(mw, action.cap);
+          const self = action.selfOn1 ? c[1] : 0;
+          const ts = unitState(opp, enemy.uid), us = unitState(me, unit.uid);
+          const resE = applyMortals(ts.models, mw), resS = applyMortals(us.models, self);
+          await room.update({ ...stateUpdates(opp, enemy, { ...ts, models: resE.models }), ...(self ? stateUpdates(me, unit, { ...us, models: resS.models }) : {}),
+            ...log(`${name}: ${enemy.name} suffers ${mw} mortal wound(s)${self ? `, ${unit.name} suffers ${self}` : ''}.`) });
+          clear(sh.body).append(h('div', { class: 'pad' }, h('div', { class: 'res-big' },
+            h('div', {}, h('b', {}, String(mw)), h('small', {}, 'mortal wounds')), h('div', {}, h('b', {}, String(resE.killed)), h('small', {}, 'models slain')),
+            h('div', {}, h('b', {}, `${resE.models.filter(m => m.w > 0).length}/${resE.models.length}`), h('small', {}, 'left'))),
+            self ? h('p', { class: 'banner' }, `${unit.name} suffered ${self} mortal wound(s).`) : null,
+            h('p', { class: 'muted' }, 'Mortal wounds ignore saves; if the target has Feel No Pain, the defender can restore wounds on their unit.'),
+            h('button', { class: 'btn big', onclick: () => sh.close() }, 'Done')));
+        });
+    };
+    draw();
   }
   function stratSheet() {
     const s = sheet(`Stratagems · ${cp(me)} CP`, { full: true });
@@ -602,7 +709,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const ok = list.filter(stratEligible), rest = list.filter(x => !stratEligible(x));
       out.append(h('div', {}, h('p', { class: 'muted' }, `${myTurn() ? 'Your' : 'Opponent\'s'} turn · ${PHASES.find(p => p[0] === phase())?.[1]} phase`),
         h('div', { class: 'ds-sec' }, `AVAILABLE NOW (${ok.length})`),
-        ok.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : samePhase(st.used?.[me]?.[x.name]) ? 'Used this phase' : null })),
+        ok.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); }, disabled: stratBlocked(x) || null })),
         h('button', { class: 'btn ghost', onclick: () => { showAll = !showAll; draw(); } }, showAll ? 'Hide other stratagems' : `Show other stratagems (${rest.length})`),
         showAll ? rest.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); } })) : null));
     };
@@ -629,7 +736,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const s = sheet(u.name, { full: true, onClose: () => { openSheetRefresh = null; } });
     const draw = () => {
       clear(s.body).append(
-        h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true), enhancements(u)),
+        h('div', { class: 'pad' }, h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data)), h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(opp, u, true), enhancements(u)),
         ...membersOf(u).map(x => datasheet(x.data, { counts: x.wargear })));
     };
     openSheetRefresh = draw;
@@ -673,6 +780,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const nowStrats = unitStrats.filter(stratEligible);
       const usable = mem.flatMap(m => usableAbilities(m.data, m.wargear).map(a => ({ m, a })));
       clear(sh.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data, (u.data.leads || []).map(id => (armies[me].units.find(z => z.data.id === id) || {}).name).filter(Boolean))),
         mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
         h('div', { class: 'ds-sec' }, 'THIS TURN'),
         h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => set({ move: k }) }, l))),
@@ -682,7 +790,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'ds-sec' }, 'RANGED WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Ranged')),
         h('div', { class: 'ds-sec' }, 'MELEE WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Melee')),
         h('div', { class: 'ds-sec' }, `STRATAGEMS NOW (${nowStrats.length}) · ${cp(me)}CP`),
-        h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (cp(me) < (+x.cp || 0) ? ' off' : ''), onclick: () => stratDetail(x, u) },
+        h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (stratBlocked(x, u) ? ' off' : ''), onclick: () => stratDetail(x, u) },
           h('div', { class: 'abox-top' }, h('b', {}, x.name), h('span', { class: 'cnt' }, x.cp + 'CP')), h('div', { class: 'abox-prof' }, x.phase)))),
         usable.length ? [h('div', { class: 'ds-sec' }, 'ABILITIES & WARGEAR TO USE'), h('div', { class: 'aboxes' }, usable.map(({ m, a }) => {
           const used = usedNow(s, m, a);
@@ -738,7 +846,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     }
     function stratDetail(x, unit) {
       const s2 = sheet(x.name);
-      s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { s2.close(); useStrat(y, unit); }, disabled: cp(me) < (+x.cp || 0) ? 'Not enough CP' : samePhase(st.used?.[me]?.[x.name]) ? 'Used this phase' : null })));
+      s2.body.append(h('div', { class: 'pad' }, stratCard(x, { onUse: y => { s2.close(); useStrat(y, unit); }, disabled: stratBlocked(x, unit) || null })));
     }
 
     function pickProfile(unit, w, results, reason, extra) {
@@ -778,7 +886,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply, ask, opponentName: st.players[opp]?.name || 'Your opponent',
           effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(opp, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
           rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
-          command: commandFor(me), targetTags: unitTags(opp, t.uid),
+          command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(opp, t.uid),
           tagNotes: unitTags(opp, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
             .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
           ...extra }); } },

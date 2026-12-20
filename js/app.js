@@ -1,7 +1,7 @@
 import { h, clear, sheet, toast, confirmBox, promptBox, datasheet, stratCard, stepper, initials } from './ui.js';
 import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
-import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule, wargearItems } from './rules.js';
+import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule, wargearItems, unitTips } from './rules.js';
 import { playScreen } from './play.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
@@ -113,7 +113,7 @@ async function libraryUnit(fid, id) {
   const ledBy = f.units.filter(x => x.leads.includes(u.id));
   const links = (label, list) => list.length ? h('div', { class: 'pad' }, h('div', { class: 'ds-sec' }, label),
     h('div', { class: 'chips' }, list.sort((a, b) => a.name.localeCompare(b.name)).map(x => h('a', { class: 'chip', href: `#/library/${fid}/u/${x.id}` }, x.name)))) : null;
-  main.append(h('div', { class: 'pad' }, photoField(u.id, u.name)), datasheet(u),
+  main.append(h('div', { class: 'pad' }, photoField(u.id, u.name), h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u, leads.map(x => x.name)))), datasheet(u),
     ...[links(`${u.support ? 'SUPPORT' : 'LEADER'}: CAN BE ATTACHED TO`, leads), links('CAN BE LED BY', ledBy)].filter(Boolean),
     h('div', { class: 'pad' }, h('a', { class: 'btn ghost', href: u.link, target: '_blank', rel: 'noopener' }, 'Open on Wahapedia ↗')));
 }

@@ -835,3 +835,78 @@ export function specialCarriers(unit, size, wargear, lost = {}) {
   }
   return { carriers, groups: out };
 }
+
+// ---- interactive stratagems (shoot / fight / mortal-wound rolls) -------------------------------
+/**
+ * What a stratagem makes you do, if it's an action the app can walk through:
+ *  { type: 'shoot', snap } | { type: 'fight' } | { type: 'mortal', dice, need, per, cap, selfOn1 }
+ */
+export function stratAction(effectText) {
+  const e = effectText || '';
+  if (/\bshoots?\b|can shoot|make ranged attacks|as if it were your shooting phase/i.test(e) && !/cannot shoot/i.test(e))
+    return { type: 'shoot', snap: /snap shooting/i.test(e) };
+  if (/(?<!fights first[^.]*)\b(can fight|fights\b(?! first)|select it to fight)/i.test(e) && !/fights first ability/i.test(e))
+    return { type: 'fight' };
+  let m;
+  if ((m = /roll (\w+|a number of) D6\s*(equal to the T characteristic[^:.]*)?[^:.]*?:?[^.]*?for each (\d)\+[^.]*?suffers (\d|D3|D6) mortal wounds?/i.exec(e))) {
+    const word = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8 }[m[1].toLowerCase()];
+    const cap = /maximum of (\d+) mortal wounds/i.exec(e);
+    return { type: 'mortal', dice: m[2] ? 'T' : (word || +m[1] || 'ask'), need: +m[3], per: m[4], cap: cap ? +cap[1] : null, selfOn1: /for each 1, your unit suffers 1 mortal wound/i.test(e) };
+  }
+  if ((m = /roll one D6[^.]*?on a (\d)\+[^.]*?suffers (\d|D3|D6) mortal wounds?/i.exec(e)))
+    return { type: 'mortal', dice: 1, need: +m[1], per: m[2], cap: null, selfOn1: false };
+  return null;
+}
+
+/** Mortal wounds spill over from model to model (unlike normal damage). */
+export function applyMortals(models, n, { precision = false } = {}) {
+  return allocate(models, Array(Math.max(0, n)).fill(1), { precision });
+}
+
+// ---- two-sentence tactics tip for a unit ---------------------------------------------------------
+export function unitTips(unit, leadNames = []) {
+  const kw = [...unit.keywords, ...unit.factionKeywords].map(k => k.toLowerCase());
+  const has = k => kw.includes(k);
+  const abHas = r => unit.abilities.some(a => r.test(a.name.toLowerCase()));
+  const m0 = unit.models[0] || {};
+  const T = parseInt(m0.T) || 0, Sv = parseInt(m0.Sv) || 7, W = parseInt(m0.W) || 1, inv = parseInt(m0.inv) || 0;
+  const n = x => parseInt(String(x)) || (String(x).includes('D6') ? 3.5 : String(x).includes('D3') ? 2 : 0);
+  // judge the unit by the weapons it actually starts with, weighted by how many it carries
+  const size = defaultSize(unit), start = defaultWargear(unit, size);
+  const prof = unit.weapons.filter(w => (start[w.name] || 0) > 0).flatMap(w => w.profiles.map(p => ({ ...p, weapon: w.name, count: start[w.name], melee: w.type === 'Melee' || p.range === 'Melee', kw: (p.kw || '').toLowerCase() })))
+    .filter(p => !/one shot/.test(p.kw));
+  const score = p => n(p.A) * p.count * (1 + Math.max(0, -n(p.AP)) * .3) * n(p.D) * (1 + n(p.S) / 10) * (p.melee ? 1 : 1 + n(p.range) / 96);
+  const best = list => list.slice().sort((a, b) => score(b) - score(a))[0];
+  const bestR = best(prof.filter(p => !p.melee)), bestM = best(prof.filter(p => p.melee));
+  const antiTank = p => p && (n(p.S) >= 8 || /anti-(vehicle|monster)|melta|lance/.test(p.kw)) && n(p.D) >= 2 && n(p.AP) <= -1;
+  const antiHorde = p => p && (/torrent|blast|sustained/.test(p.kw) || n(p.A) * p.count >= 10) && n(p.D) <= 1;
+  const tough = (T >= 9 && W >= 10) || (Sv <= 2 && W >= 3) || (inv && inv <= 4 && W >= 4);
+  const longRange = prof.some(p => !p.melee && n(p.range) >= 36);
+  const shortRange = bestR && n(bestR.range) <= 12;
+  const meleeFocus = bestM && (!bestR || score(bestM) > score(bestR) * 1.3);
+
+  // sentence 1: its job and how to get it there
+  let role;
+  if (has('character') && leadNames.length) role = `Attach it to ${leadNames.slice(0, 2).join(' or ')} so its leader abilities boost that squad, and keep the bodyguards between it and the enemy.`;
+  else if (has('transport') || has('dedicated transport')) role = `Carry an assault or objective-holding unit forward and drop it off where it's needed, using the hull to block lines of sight and charges.`;
+  else if (abHas(/deep strike/) && !has('battleline')) role = `Keep it in reserve and Deep Strike it in more than 9" from the enemy where its ${meleeFocus ? 'charge' : 'guns'} can reach a weak flank or an undefended objective.`;
+  else if (abHas(/infiltrators|scouts/)) role = `Deploy it forward with Infiltrators/Scouts to grab objectives early, screen against enemy Deep Strike and pressure the enemy's backfield.`;
+  else if (has('battleline')) role = `Use it to take and hold objectives, ${tough ? 'sitting on the contested middle ones where its durability matters' : shortRange ? 'pushing up to the contested ones where its short-ranged weapons can bite' : 'ideally in cover on your side or the flanks'}.`;
+  else if (has('fly') && meleeFocus) role = `Use its speed and FLY to strike where the enemy is weakest and to reach objectives late in the game.`;
+  else if (longRange && !meleeFocus) role = `Set it up in cover with long sight lines and keep it still so it can shoot every turn from safety.`;
+  else if (meleeFocus) role = `Get it into combat fast — move it up behind cover${has('infantry') ? ' or in a transport' : ''}, then charge the target it was built to kill.`;
+  else if (shortRange) role = `It needs to get close: move it up behind cover${has('infantry') ? ' or in a transport' : ''} so its short-ranged weapons fire at full effect.`;
+  else role = `Advance it steadily with the main battle line, using cover, and trade with whatever comes into range.`;
+
+  // sentence 2: what to point it at
+  let target;
+  const ranged = prof.filter(p => !p.melee), melee = prof.filter(p => p.melee);
+  const tank = best(ranged.filter(antiTank)) || best(melee.filter(antiTank)) || null;
+  const horde = best(ranged.filter(antiHorde)) || best(melee.filter(antiHorde)) || null;
+  if (tank) target = `Its ${tank.weapon} hits hard enough to crack vehicles, monsters and elite multi-wound models — save it for those targets rather than chaff.`;
+  else if (horde) target = `Its ${horde.weapon} puts out lots of attacks, so use it to clear hordes, screens and lightly armoured objective holders.`;
+  else if (meleeFocus && bestM && n(bestM.D) >= 2) target = `In melee its ${bestM.weapon} trades well with elite infantry and characters; pick fights it can win and avoid charging tough vehicles.`;
+  else if (tough) target = `It's very hard to remove, so park it where the enemy must deal with it and let it soak firepower meant for the rest of your army.`;
+  else target = `It's at its best supporting other units — finish off weakened targets and avoid trading with anything tougher than itself.`;
+  return `${role} ${target}`;
+}

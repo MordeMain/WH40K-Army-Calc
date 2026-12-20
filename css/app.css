@@ -466,3 +466,10 @@ body { font-size: 16px; font-weight: 600; }
 .ot { font-size: 8px; letter-spacing: 0; }
 .turn-info { flex: 1 1 0; overflow: visible; }
 .cnt .of { color: var(--muted); font-size: 11px; }
+.tip { background: var(--blue-d); border: 1px solid var(--blue); border-left: 3px solid var(--blue); padding: 9px 11px; margin: 8px 0; font-size: 14px; color: #d7e7ef; box-shadow: var(--float); }
+.tip b { font-family: var(--robot); font-size: 10px; letter-spacing: .18em; color: #9fd0ec; }
+.wounds-left { display: flex; gap: 6px; margin-bottom: 10px; }
+.wounds-left > div { flex: 1; background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--red); text-align: center; padding: 8px 4px; box-shadow: var(--float); }
+.wounds-left b { display: block; font-family: var(--robot); font-size: 20px; color: var(--text); }
+.wounds-left small { font-family: var(--robot); font-size: 9px; letter-spacing: .12em; color: var(--muted); text-transform: uppercase; }
+.abox.theirs-box { border-left-color: var(--red); }

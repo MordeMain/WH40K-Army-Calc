@@ -12,7 +12,7 @@ const sum = (c, fn) => c.reduce((s, n, f) => s + (f && fn(f) ? n : 0), 0);
  * command:  { available, use } Command Re-roll for the attacker
  */
 export function attackWizard({ unit, weapon, profile: baseProfile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by, ask,
-  opponentName = 'Your opponent', effects = [], rerolls = [], command = null, targetTags = [], tagNotes = [] }) {
+  opponentName = 'Your opponent', effects = [], rerolls = [], command = null, targetTags = [], tagNotes = [], snap = false }) {
   const melee = weapon.type === 'Melee';
   const opts = {
     count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
@@ -67,9 +67,13 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     if (kw.length) profile.kw = [profile.kw, ...kw].filter(Boolean).join(', ');
     plan = planAttack(profile, target, def, { ...opts, hitMod: opts.hitMod + fx.hit, woundMod: opts.woundMod + fx.wound, cover: opts.cover || fx.cover, critHit: Math.min(opts.critHit, fx.crit) });
     if (plan.twin) fx.rrWound = 'all';
+    if (snap && !plan.torrent) {   // snap shooting (core 15.09): unmodified 6s only, not critical, no hit re-rolls
+      plan.hitNeed = 6; fx.rrHit = null;
+      plan.hitNotes = ['Snap shooting: only unmodified 6s hit, they are not critical hits, and hit rolls cannot be re-rolled'];
+    }
     if (fx.dmg && plan.D.fixed != null) plan.D = { fixed: Math.max(1, plan.D.fixed + fx.dmg) };
     else if (fx.dmg) fx.notes.push('−1 Damage: subtract 1 from each damage roll (minimum 1)');
-    r.critHit = Math.min(opts.critHit, fx.crit);
+    r.critHit = snap ? 7 : Math.min(opts.critHit, fx.crit);
   }
 
   const header = () => {
@@ -125,7 +129,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
       h('div', { class: 'field' }, h('label', {}, 'Critical hits on'), seg([[6, '6'], [5, '5+'], [4, '4+']], r.critHit, v => { opts.critHit = v; setup(); })),
       info([
         ['Attacks', attacksTxt],
-        ['To hit', plan.torrent ? 'Automatic' : `${plan.hitNeed}+ (critical ${r.critHit}${r.critHit < 6 ? '+' : ''})${fx.rrHit ? ' · re-roll ' + rrText(fx.rrHit) : ''}`],
+        ['To hit', plan.torrent ? 'Automatic' : `${plan.hitNeed}+ (${r.critHit > 6 ? 'no critical hits' : 'critical ' + r.critHit + (r.critHit < 6 ? '+' : '')})${fx.rrHit ? ' · re-roll ' + rrText(fx.rrHit) : ''}`],
         ['To wound', `S${plan.S} vs T${plan.T} → ${plan.wNeed}+${plan.critWound < 6 ? ` (critical ${plan.critWound}+)` : ''}${fx.rrWound ? ' · re-roll ' + rrText(fx.rrWound) : ''}`],
         ['Enemy save', saveText(plan) + (fx.rrSave ? ' · re-roll ' + rrText(fx.rrSave) : '')],
         ['Damage', (plan.D.fixed != null ? String(plan.D.fixed) : plan.D.text) + (plan.dNote ? ' (melta)' : '')],
