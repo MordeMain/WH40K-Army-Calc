@@ -488,3 +488,24 @@ body { font-size: 16px; font-weight: 600; }
 .opp-meta { font-family: var(--robot); font-size: 10px; letter-spacing: .08em; color: var(--orange-hi); }
 .cycle-btn { width: 30px; height: 26px; border: 1px solid var(--orange); background: var(--orange-bg); color: var(--orange-hi); font-size: 16px; line-height: 1; display: grid; place-items: center; }
 .cycle-btn:active { background: var(--orange); color: #140803; }
+
+/* ---- triggered rules: glowing "!" on units / buttons that need an action ---- */
+@keyframes bang-glow { 0%, 100% { box-shadow: 0 0 4px 1px rgba(255, 196, 64, .55); } 50% { box-shadow: 0 0 14px 4px rgba(255, 196, 64, .95); } }
+.tile.alert { border-color: #ffc440; outline: 1px solid #ffc440; animation: bang-glow 1.6s ease-in-out infinite; }
+.bang { position: absolute; top: -7px; right: -7px; z-index: 2; width: 20px; height: 20px; border-radius: 50%; background: #ffc440; color: #120c00; font-weight: 900; font-size: 14px; line-height: 20px; text-align: center; animation: bang-glow 1.6s ease-in-out infinite; pointer-events: none; }
+.strat-btn { position: relative; }
+.strat-btn.alert { border-color: #ffc440; }
+.alert-box { border-color: #ffc440 !important; }
+.alert-sec { color: #ffc440; }
+ul.conds { margin: 6px 0 0 18px; padding: 0; font-size: 13px; line-height: 1.45; }
+ul.conds li { margin-bottom: 4px; }
+.phase-act { display: block; width: 100%; margin-top: 6px; padding: 9px 10px; border: 1px solid var(--orange); background: var(--orange-bg); color: var(--orange-hi); font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; border-radius: 2px; text-align: center; }
+.phase-act.hot { border-color: #ffc440; color: #ffc440; animation: bang-glow 1.6s ease-in-out infinite; }
+.phase-act.off { border-color: var(--line); background: var(--panel); color: var(--muted); font-weight: 600; }
+.end-btn.wait { border-color: #ffc440; color: #ffc440; }
+.die-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0; }
+.die-btn { aspect-ratio: 1; border: 2px solid var(--orange); background: var(--panel2); color: var(--text); font-size: 30px; font-weight: 800; border-radius: 10px; }
+.die-btn:active { background: var(--orange); color: #000; }
+.list-item.dim { opacity: .5; }
+.list-item.hot { border-color: #ffc440; }
+.banner.ok { border-left-color: var(--green); background: #0f1d10; }

@@ -526,6 +526,7 @@ export function canUse(weapon, profile, ctx) {
   if (!ctx.myTurn || ctx.phase !== 'shooting') return { ok: false, reason: 'Ranged weapons are used in your Shooting phase' };
   if (ctx.shot) return { ok: false, reason: 'This unit already shot this phase' };
   if (ab.oneShot && ctx.oneShotUsed?.has(ctx.weaponKey || weapon.name)) return { ok: false, reason: 'One Shot weapon already used this battle' };
+  if (ctx.move === 'fellback') return { ok: false, reason: 'Fell back this turn: cannot shoot (unless a rule allows it)' };
   const advanced = ctx.move === 'advanced';
   if (ctx.engaged) {
     if (advanced) return { ok: false, reason: 'A unit that advanced cannot shoot while engaged' };

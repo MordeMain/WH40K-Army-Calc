@@ -5,6 +5,7 @@ import { openRoom, newCode, online } from './sync.js';
 import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft, specialCarriers,
   stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText, stratAction, applyMortals, unitTips } from './rules.js';
 import { attackWizard } from './attack.js';
+import { triggersOf, conditionsOf, healDice, reanimate, auraOf, revivesModel } from './triggers.js';
 import { getPhoto, avatar } from './photos.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
@@ -135,7 +136,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const root = document.getElementById('app');
   const app = h('div', { class: 'screen' });
   clear(root).append(app);
-  let st = null, armies = {}, units = {};
+  let st = null, armies = {}, units = {}, extras = {};
+  const exCache = new Map();
   let view = { dist: 12 };
 
   function parse() {
@@ -143,6 +145,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     for (const r of ROLES) {
       const p = st.players?.[r];
       if (p?.army && (!armies[r] || armies[r]._raw !== p.army)) { armies[r] = JSON.parse(p.army); armies[r]._raw = p.army; }
+      const ex = st.players?.[r]?.extra || {};
+      extras[r] = Object.values(ex).map(v => { if (!exCache.has(v)) exCache.set(v, JSON.parse(v)); return exCache.get(v); });
       units[r] = {};
       for (const [k, v] of Object.entries(st.units?.[r] || {})) units[r][k] = JSON.parse(v);
     }
@@ -166,7 +170,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   // a bodyguard-only unit plus one unit per leader.
   function unitList(r) {
     const splits = st?.players?.[r]?.splits || {};
-    return (armies[r]?.units || []).flatMap(pu => {
+    return [...(armies[r]?.units || []), ...(extras[r] || [])].flatMap(pu => {
       if (!splits[pu.uid]) return [pu];
       const [bg, ...rest] = membersOf(pu);
       return [{ ...pu, name: bg.name, members: [bg] },
@@ -211,7 +215,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (q && q.answer != null) { waiting.delete(id); room.update({ [`req/${id}`]: null }); res(q.answer); }
     }
     for (const [id, sh] of shownReqs) if (!reqs[id] || reqs[id].answer != null) { sh.el.remove(); shownReqs.delete(id); }
-    for (const [id, q] of Object.entries(reqs)) if (q.to === me && q.answer == null && !shownReqs.has(id)) shownReqs.set(id, defenderRoll(id, q));
+    for (const [id, q] of Object.entries(reqs)) if (q.to === me && q.answer == null && !shownReqs.has(id)) shownReqs.set(id, q.kind === 'react' ? reactSheet(id, q) : defenderRoll(id, q));
   }
   function defenderRoll(id, q) {
     const save = q.kind === 'save';
@@ -400,8 +404,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
 
   function unitTile(r, u) {
-    const s = unitState(r, u.uid) || { models: [] };
+    const s0 = unitState(r, u.uid) || { models: [] };
+    const s = { ...s0, models: s0.models.filter(m => !m.gone) };
     const alive = s.models.filter(m => m.w > 0);
+    const pr = r === me ? unitPrompts(u) : [];
     const totalW = s.models.reduce((a, m) => a + m.W, 0), leftW = s.models.reduce((a, m) => a + Math.max(0, m.w), 0);
     const dead = !alive.length;
     const flags = [];
@@ -413,8 +419,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (s.struck?.length) flags.push(h('span', { class: 'flag' }, 'FOUGHT'));
     if (s.move && s.move !== 'stationary') flags.push(h('span', { class: 'flag mv' }, MOVES.find(m => m[0] === s.move)?.[1].toUpperCase()));
     const mem = membersOf(u);
-    const leaders = mem.slice(1);
-    return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : ''), onclick: () => (r === me ? myUnitSheet(u) : enemyUnitSheet(u, r)) },
+    // a leader brought back as its own unit (e.g. Protocol of the Eternal Revenant) is no longer part of this one
+    const leaders = mem.slice(1).filter((x, i) => !s0.models.some(m => (m.m ?? 0) === i + 1) || s0.models.some(m => (m.m ?? 0) === i + 1 && !m.gone));
+    return h('button', { class: 'tile' + (dead ? ' dead' : '') + (leaders.length ? ' attached' : '') + (pr.length ? ' alert' : ''), onclick: () => (pr.length ? promptList(pr, u) : r === me ? myUnitSheet(u) : enemyUnitSheet(u, r)) },
+      pr.length ? h('span', { class: 'bang' }, '!') : null,
       h('div', { class: 'tile-badge ' + (r === me ? 'mine' : 'theirs') }, avatar(u.data.name, photoOf(mem[0]))),
       h('div', { class: 'tile-name' }, mem[0].name),
       mem.some(m => m.warlord) ? h('span', { class: 'tile-wl', title: 'Warlord' }, '♛') : null,
@@ -434,15 +442,17 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       h('div', { class: 'midbar' },
         h('div', { class: 'phases' }, PHASES.map(([k, l]) => h('button', {
           class: 'ph' + (t.phase === k ? ' on' : ''), disabled: !myTurn() ? true : null,
-          onclick: () => room.update({ 'turn/phase': k }),
+          onclick: () => advancePhase(k),
         }, l))),
         h('div', { class: 'mid-row' },
-          h('button', { class: 'btn strat-btn', onclick: stratSheet }, '✦ Strat', h('span', { class: 'cp-badge' }, cp(me) + 'CP')),
+          h('button', { class: 'btn strat-btn' + (armyPrompts().length ? ' alert' : ''), onclick: stratSheet }, '✦ Strat', h('span', { class: 'cp-badge' }, cp(me) + 'CP'), armyPrompts().length ? h('span', { class: 'bang' }, '!') : null),
           h('button', { class: 'btn fx-btn', onclick: () => buffSheet() }, '⚑ FX'),
           h('div', { class: 'turn-info' }, h('div', { class: 'round' }, 'ROUND ' + t.round), h('div', { class: myTurn() ? 'yt' : 'ot' }, myTurn() ? 'YOUR TURN' : ffa() ? `${nameOf(t.active).toUpperCase()}'S TURN` : 'OPPONENT\'S TURN')),
           !myTurn() ? h('button', { class: 'btn ghost end-btn', onclick: gameMenu }, '⋯ Menu')
-            : nextPhase() ? h('button', { class: 'btn end-btn next', onclick: () => room.update({ 'turn/phase': nextPhase()[0] }) }, h('span', {}, 'NEXT PHASE'), h('small', {}, '→ ' + nextPhase()[1]))
+            : t.closing ? h('button', { class: 'btn end-btn next wait', onclick: async () => { if (await confirmBox('Some players can still react at the end of this phase. Move on without them?', 'Move on')) { if (t.closing === 'end') finishTurn(); else advancePhase(); } } }, h('span', {}, 'WAITING…'), h('small', {}, `${endPrompts().length} reaction(s)`))
+            : nextPhase() ? h('button', { class: 'btn end-btn next', onclick: () => closePhase('next') }, h('span', {}, 'NEXT PHASE'), h('small', {}, '→ ' + nextPhase()[1]))
             : h('button', { class: 'btn end-btn', onclick: endTurn }, 'END TURN')),
+        phaseAction(),
         myTurn() ? h('button', { class: 'menu-link', onclick: gameMenu }, 'Game menu · log · CP') : null),
       ffa() && !view.focus ? opponentPicker() :
       h('section', { class: 'half theirs' },
@@ -451,6 +461,19 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           h('span', { class: 'row gap' }, h('span', { class: 'cp-pill' }, cp(opp) + ' CP'),
             ffa() ? h('button', { class: 'cycle-btn', 'aria-label': 'Switch opponent', onclick: () => { const o = opps(); opp = o[(o.indexOf(opp) + 1) % o.length]; view.focus = opp; renderGame(); } }, '⟳') : null)),
         h('div', { class: 'tiles' }, unitList(opp).map(u => unitTile(opp, u))))));
+  }
+
+  function phaseAction() {
+    const f = st.fight;
+    if (st.turn.closing) return h('div', { class: 'phase-act off' }, `End of phase: waiting for ${endPrompts().length} reaction(s)…`);
+    if (phase() === 'charge' && myTurn()) return h('button', { class: 'phase-act', onclick: chargeFlow }, '⚡ Declare a charge');
+    if (phase() === 'fight') {
+      if (!f) return myTurn() ? h('button', { class: 'phase-act', onclick: () => room.update({ fight: tidy(initFight()) }) }, '⚔ Start the fights') : null;
+      if (f.over) return h('div', { class: 'phase-act off' }, 'All fights resolved');
+      if (f.picker === me) return h('button', { class: 'phase-act hot', onclick: fightPicker }, `⚔ Your pick: choose a unit to fight${f.step === 'ff' ? ' (Fights First)' : ''}`);
+      return h('div', { class: 'phase-act off' }, `${nameOf(f.picker)} is choosing a unit to fight…`);
+    }
+    return null;
   }
 
   /** 3-player games: the bottom half shows one icon per opponent (their Warlord); tap one to see that army. */
@@ -484,6 +507,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
 
   async function endTurn() {
     if (!await confirmBox('End your turn? Your opponent\'s turn starts and both players gain 1CP (Gain Core CP).', 'End turn')) return;
+    closePhase('end');
+  }
+  async function finishTurn() {
+    if (advancing) return;
+    advancing = true;
     const order = roles();
     const next = order[(order.indexOf(me) + 1) % order.length];
     let round = st.turn.round;
@@ -497,9 +525,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       ...log(`${st.players[me].name} ended their turn. ${newRound ? 'Battle round ' + round + '. ' : ''}${st.players[next].name}'s turn — ${roles().length > 2 ? 'every player gains' : 'both players gain'} 1CP.${wlNote ? ' ' + wlNote + '.' : ''}`),
     };
     for (const r of roles()) for (const [uid, s] of Object.entries(units[r] || {})) {
-      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary' }));
+      // foes that were destroyed no longer keep a unit engaged
+      const ew = (s.engagedWith || []).filter(f => aliveIn(f.role, f.uid));
+      const engaged = !!s.engaged && (!(s.engagedWith || []).length || ew.length > 0);
+      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary', engagedWith: ew, engaged }));
     }
-    await room.update(upd);
+    Object.assign(upd, pruneAllPrompts(), { 'turn/closing': null, fight: null }, emitPrompts({ kind: 'phase', at: 'start', phase: 'command', active: next }));
+    try { await room.update(upd); } finally { advancing = false; }
     if (round > 5) toast('Battle round 5 is over — the battle ends!');
   }
 
@@ -564,7 +596,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     attacked: [['t', -1, '−1 Toughness'], ['hit', -1, '−1 to be hit'], ['wound', -1, '−1 to be wounded'], ['cover', true, 'Benefit of cover'], ['fnp', 6, 'Feel No Pain 6+'], ['fnp', 5, 'Feel No Pain 5+'], ['ap', -1, 'Worsen incoming AP by 1'], ['dmg', -1, '−1 Damage taken'], ['rrSave', '1', 'Re-roll saves of 1']],
     attacking: [['hit', 1, '+1 to hit'], ['hit', -1, '−1 to hit'], ['wound', 1, '+1 to wound'], ['wound', -1, '−1 to wound'], ['ap', 1, 'Improve AP by 1'], ['s', 1, '+1 Strength'], ['lethal', true, '[Lethal Hits]'], ['sustained', '1', '[Sustained Hits 1]'], ['crit', 5, 'Critical hits on 5+'], ['rrHit', '1', 'Re-roll hit rolls of 1'], ['rrWound', '1', 'Re-roll wound rolls of 1']],
   };
-  function buffBuilder(src, onDone) {
+  function buffBuilder(src, onDone, preset = null) {
     const text = strip(src.desc);
     const status = (/\bit is ([A-Z][a-z]+)\b/.exec(text) || /\bare ([A-Z][a-z]+)\b \(see below\)/.exec(text) || [])[1];
     const fx = parseEffects(text);
@@ -574,8 +606,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       until: status ? 'removed' : 'turn',
       attacked: Object.assign({}, ...fx.filter(e => e.when === 'attacked').map(e => e.mods)),
       attacking: Object.assign({}, ...fx.filter(e => e.when === 'attacking').map(e => e.mods)),
-      units: new Set(),
+      units: new Set(preset?.units || []),
     };
+    if (preset?.side) st2.side = preset.side;
     if (status) {   // a status like Afflicted: only its fixed part (−1 Toughness); options chosen before the battle (Plagues) are added with the switches
       st2.attacked = /subtract 1 from the toughness/i.test(text) ? { t: -1 } : {};
       st2.attacking = {};
@@ -638,7 +671,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     }
     return '';
   }
-  async function useStrat(s, preset) {
+  async function useStrat(s, preset, ctx = {}) {
     const cost = +s.cp || 0;
     if (cp(me) < cost) return toast('Not enough CP');
     const key = s.name;
@@ -646,10 +679,12 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (samePhase(st.used?.[me]?.[key])) return toast(`${s.name} was already used this phase`);
     if (/^COMMAND RE-?ROLL$/i.test(s.name)) return toast('Use ↻ Command Re-roll on the dice screen when you roll');
     const p = stratParts(s.desc);
+    if (revivesModel(p.effect)) return reviveModel(s, cost, ctx.ev);
     const tg = stratTargets(p.target);
     let friendly = null, enemy = null;
     if (tg.friendly) { friendly = preset || await pickUnit(me, tg.friendly, `${s.name}: choose your unit`); if (!friendly) return; }
-    if (tg.enemy) { enemy = await pickUnit(opps(), tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
+    if (tg.enemy) { enemy = ctx.enemy || await pickUnit(opps(), tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
+    else if (ctx.enemy) enemy = ctx.enemy;
     if (friendly && samePhase(st.targeted?.[me]?.[friendly.uid]) && !await confirmBox(`${friendly.name} was already targeted by one of your stratagems this phase. Use it anyway (only if a rule allows it)?`, 'Use anyway')) return;
     const upd = {
       [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${key}`]: stamp(),
@@ -660,7 +695,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     await room.update(upd);
     toast(`${s.name}: −${cost}CP`);
     const action = stratAction(p.effect);
-    if (action && friendly && (action.type === 'shoot' || action.type === 'fight')) return actionAttack(friendly, action, s.name);
+    if (action && friendly && (action.type === 'shoot' || action.type === 'fight')) return actionAttack(friendly, action, s.name, /only that enemy unit|target only that/i.test(p.effect) ? enemy : null);
     if (action && action.type === 'mortal' && friendly) return mortalRoll(friendly, action, s.name, enemy);
     effectSummary(s.name, p.effect, friendly, enemy);
   }
@@ -681,7 +716,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
 
   /** Stratagems that let a unit shoot or fight (e.g. Fire Overwatch): pick a weapon, then the target, then roll. */
-  function actionAttack(unit, action, name) {
+  function actionAttack(unit, action, name, onlyTarget = null) {
     const s = unitState(me, unit.uid);
     const mem = membersOf(unit);
     const isMV = mem.some(x => defence(x.data).isMV);
@@ -694,7 +729,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       action.snap ? h('p', { class: 'banner' }, 'Snap shooting: each attack only hits on an unmodified 6 (not a critical hit), no hit re-rolls, and the target must be visible and within 24".') : null,
       boxes.length ? h('div', { class: 'aboxes' }, boxes.map(({ x, mi, w, count }) => h('button', { class: 'abox', onclick: () => {
         sh.close();
-        const extra = { key: `${mi}:${w.name}`, count, isMV, by: mem.length > 1 ? x.name : '', snap: !!action.snap, forced: true };
+        const extra = { key: `${mi}:${w.name}`, count, isMV, by: mem.length > 1 ? x.name : '', snap: !!action.snap, forced: true, onlyTarget };
         if (w.profiles.length === 1) return targetPicker(unit, w, w.profiles[0], extra);
         const s2 = sheet('Choose profile: ' + w.name);
         s2.body.append(h('div', { class: 'aboxes pad' }, w.profiles.map(p => h('button', { class: 'abox', onclick: () => { s2.close(); targetPicker(unit, w, p, extra); } },
@@ -736,6 +771,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           const ts = unitState(eRole, enemy.uid), us = unitState(me, unit.uid);
           const resE = applyMortals(ts.models, mw), resS = applyMortals(us.models, self);
           await room.update({ ...stateUpdates(eRole, unitList(eRole).find(x => x.uid === enemy.uid) || enemy, { ...ts, models: resE.models }), ...(self ? stateUpdates(me, unit, { ...us, models: resS.models }) : {}),
+            ...attackEvents(eRole, enemy, ts.models, resE.models, unit, { type: 'Mortal' }),
             ...log(`${name}: ${enemy.name} suffers ${mw} mortal wound(s)${self ? `, ${unit.name} suffers ${self}` : ''}.`) });
           clear(sh.body).append(h('div', { class: 'pad' }, h('div', { class: 'res-big' },
             h('div', {}, h('b', {}, String(mw)), h('small', {}, 'mortal wounds')), h('div', {}, h('b', {}, String(resE.killed)), h('small', {}, 'models slain')),
@@ -755,7 +791,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       clear(out);
       const list = (armies[me]?.strats || []);
       const ok = list.filter(stratEligible), rest = list.filter(x => !stratEligible(x));
+      const trig = armyPrompts();
       out.append(h('div', {}, h('p', { class: 'muted' }, `${myTurn() ? 'Your' : 'Opponent\'s'} turn · ${PHASES.find(p => p[0] === phase())?.[1]} phase`),
+        trig.length ? [h('div', { class: 'ds-sec alert-sec' }, `COULD TRIGGER NOW (${trig.length})`), h('div', { class: 'aboxes' }, trig.map(([id, p]) => h('button', { class: 'abox use-box alert-box', onclick: () => { s.close(); openPrompt(id, p); } },
+          h('div', { class: 'abox-top' }, h('b', {}, cleanName(p.name)), h('span', { class: 'cnt' }, p.kind === 'strat' ? p.cp + 'CP' : '!')), h('div', { class: 'abox-prof' }, p.evText))))] : null,
         h('div', { class: 'ds-sec' }, `AVAILABLE NOW (${ok.length})`),
         ok.map(x => stratCard(x, { onUse: x2 => { s.close(); useStrat(x2); }, disabled: stratBlocked(x) || null })),
         h('button', { class: 'btn ghost', onclick: () => { showAll = !showAll; draw(); } }, showAll ? 'Hide other stratagems' : `Show other stratagems (${rest.length})`),
@@ -831,7 +870,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data, (u.data.leads || []).map(id => (armies[me].units.find(z => z.data.id === id) || {}).name).filter(Boolean))),
         mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
         h('div', { class: 'ds-sec' }, 'THIS TURN'),
-        h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => set({ move: k }) }, l))),
+        h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => setMove(u, k) }, l))),
         h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: s.engaged, onchange: e => set({ engaged: e.target.checked }) }), h('span', {}, 'Engaged (within engagement range of an enemy)')),
         dist,
         alive ? null : h('div', { class: 'banner' }, 'This unit is destroyed.'),
@@ -924,8 +963,26 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const s = sheet('Select target');
     // focused opponent first; in 3-player games the other opponent's units are listed too
     const owners = [opp, ...opps().filter(r => r !== opp)];
-    s.body.append(h('div', { class: 'list' }, owners.flatMap(tRole => [owners.length > 1 ? h('div', { class: 'group-title' }, nameOf(tRole) + ' · ' + (armies[tRole]?.factionName || '')) : null,
-      ...unitList(tRole).map(t => {
+    const only = extra?.onlyTarget, foes = (extra?.foes || []).filter(f => aliveIn(f.role, f.uid));
+    let showAll = !foes.length;
+    const pick = async (t, tRole, ts) => {
+      s.close();
+      // the defender may react to being targeted (stratagems / abilities "just after an enemy unit has selected its targets")
+      const rk = `${st.turn.round}|${st.turn.active}|${phase()}|${unit.uid}|${t.uid}`;
+      if (!reacted.has(rk)) {
+        reacted.add(rk);
+        await reactWait(tRole, { kind: 'targeted', role: me, uid: unit.uid, name: unit.name, targetRole: tRole, targetUid: t.uid, targetName: t.name }, `${unit.name} targets ${t.name}`);
+      }
+      ts = unitState(tRole, t.uid) || ts;
+      attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: args => apply({ ...args, targetRole: tRole }), ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
+        effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
+        rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
+        command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
+        tagNotes: unitTags(tRole, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
+          .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
+        ...extra });
+    };
+    const row = (t, tRole) => {
       const ts = unitState(tRole, t.uid);
       const alive = ts.models.filter(m => m.w > 0).length;
       const d = unitDefence(t, ts);
@@ -933,18 +990,21 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const hl = [];
       if (ab.anti && ab.anti < 7) hl.push('ANTI ' + ab.anti + '+');
       for (const k of ['lethal', 'sustained', 'dev']) if (ab[k]) hl.push(k === 'dev' ? 'DEV WOUNDS' : k.toUpperCase());
-      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => { s.close(); attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: args => apply({ ...args, targetRole: tRole }), ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
-          effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
-          rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
-          command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
-          tagNotes: unitTags(tRole, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
-            .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
-          ...extra }); } },
+      return h('button', { class: 'list-item' + (alive ? '' : ' dead'), disabled: alive ? null : true, onclick: () => pick(t, tRole, ts) },
         h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))),
-        h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
+        h('div', { class: 'li-main' }, h('b', {}, t.name), h('small', {}, `${alive}/${ts.models.filter(m => !m.gone).length} models · T${d.T} · Sv${d.Sv}+${d.inv ? ' · ' + d.inv + '++' : ''} · W${d.W}${d.fnp ? ' · FNP ' + d.fnp + '+' : ''}`),
           d.otherGroup ? h('small', { class: 'hl' }, `ATTACHED: ${d.otherGroup.name} Sv${d.otherGroup.Sv}+${d.otherGroup.inv ? ' ' + d.otherGroup.inv + '++' : ''} W${d.otherGroup.W}`) : null,
           hl.length ? h('div', { class: 'hl' }, hl.join(' · ')) : null));
-    })])));
+    };
+    const draw = () => {
+      const groups = only ? [[only._role || opp, unitList(only._role || opp).filter(t => t.uid === only.uid)]]
+        : owners.map(r => [r, unitList(r).filter(t => showAll || foes.some(f => f.role === r && f.uid === t.uid))]).filter(([, l]) => l.length);
+      clear(s.body).append(h('div', { class: 'list' },
+        only ? h('p', { class: 'muted pad' }, 'This rule only lets you target this unit.') : !showAll ? h('p', { class: 'muted pad' }, 'Units this unit is engaged with:') : null,
+        groups.flatMap(([tRole, list]) => [owners.length > 1 && !only ? h('div', { class: 'group-title' }, nameOf(tRole) + ' · ' + (armies[tRole]?.factionName || '')) : null, ...list.map(t => row(t, tRole))]),
+        !showAll && !only ? h('button', { class: 'btn ghost', style: { margin: '8px 12px' }, onclick: () => { showAll = true; draw(); } }, 'Show all enemy units') : null));
+    };
+    draw();
   }
 
   async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole }) {
@@ -960,10 +1020,577 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     await room.update({
       ...putUnit(me, unit.uid, na),
       ...stateUpdates(tr, target, { ...ts, models: newTargetModels }),
+      ...attackEvents(tr, target, ts.models, newTargetModels, unit, weapon),
       ...log(`${unit.name} → ${target.name} with ${weapon.name}${weapon.profiles.length > 1 ? ' (' + profile.name + ')' : ''}: ${summary}`),
     });
   }
 
-  const unsub = room.subscribe(s => { st = s; parse(); syncOpp(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) pruneEffects(); setTimeout(checkSpecialLosses, 300); });
+  // ======== triggered rules: abilities, army rules and stratagems that could go off now =========
+  // Each game event (phase start/end, a move, a charge, a unit targeted or destroyed, a fight…) is
+  // checked against every player's rules. What could trigger becomes a prompt on its owner's phone:
+  // one prompt pops up straight away; several mark their units with a glowing "!".
+  const PNAME = { command: 'Command', movement: 'Movement', shooting: 'Shooting', charge: 'Charge', fight: 'Fight' };
+  const cleanName = n => (n || '').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+  const plainT = t => (t || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ' ').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+  const trigCache = new Map();
+  const trigOf = (key, text) => { if (!trigCache.has(key)) trigCache.set(key, triggersOf(text)); return trigCache.get(key); };
+  function stratTriggers(s) {
+    const k = 's:' + (s.id || s.name);
+    if (!trigCache.has(k)) {
+      const p = stratParts(s.desc);
+      let t = triggersOf(p.when);
+      if (!t.some(x => x.kind !== 'phase') && /just destroyed/i.test(p.target)) t = [{ kind: 'destroyedOwn', who: 'own', phases: [], model: /\bmodel\b/i.test(p.target) }];
+      trigCache.set(k, t);
+    }
+    return trigCache.get(k);
+  }
+  const whoseOk = (w, R, active) => w === 'any' || (w === 'own') === (active === R);
+  const phasesOk = (phases, R, ev) => !phases.length || phases.some(p => (p.phase === (ev.phase || phase()) || p.phase === '*') && whoseOk(p.whose, R, ev.active || st.turn.active));
+  const aliveIn = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0);
+  const findUnit = (R, uid) => unitList(R).find(u => u.uid === uid);
+  const isCharModel = (u, m) => (membersOf(u)[m.m ?? 0]?.data.keywords || []).some(k => /^character$/i.test(k));
+  const ACTIVE_VERB = /\b(you can|can use|select (one|up to)|roll (one|a|\w+) D6|heals?|activates?|resurrect|gains? \d+ ?CP|must)\b/i;
+  const PASSIVE = /each time (an?|this) [\w' -]*(model|unit)[\w' -]* makes an attack|each time an attack (is made|targets)/i;
+  const onceOf = t => (/once per battle round/i.test(t) ? 'round' : /once per battle/i.test(t) ? 'battle' : /once per turn/i.test(t) ? 'turn' : /once per phase/i.test(t) ? 'phase' : null);
+  function usedAlready(R, uid, key, once) {
+    const x = unitState(R, uid)?.usedAb?.[key];
+    if (!x || !once) return false;
+    if (once === 'battle') return true;
+    if (once === 'round') return x.round === st.turn.round;
+    if (once === 'turn') return x.round === st.turn.round && x.active === st.turn.active;
+    return samePhase(x);
+  }
+  const engagedNow = (R, u) => { const s = unitState(R, u.uid); return !!s?.engaged && (!(s.engagedWith || []).length || s.engagedWith.some(f => aliveIn(f.role, f.uid))); };
+
+  /** Abilities a player's army has on the table: datasheet abilities, enhancements, army and detachment rules. */
+  function abilitySources(R) {
+    const out = [], armyWide = new Set(), perUnit = new Set();
+    for (const u of unitList(R)) {
+      const s = unitState(R, u.uid);
+      if (!s || !s.models.some(m => m.w > 0)) continue;
+      membersOf(u).forEach((m, mi) => {
+        const mAlive = s.models.some(x => (x.m ?? 0) === mi && x.w > 0);
+        const list = [...m.data.abilities, ...(m.enhancement ? [{ name: m.enhancement.name, desc: m.enhancement.desc, type: 'Enhancement' }] : [])];
+        for (const a of list) {
+          if (a.type === 'Core' || !a.desc || /^one shot$/i.test(a.name)) continue;
+          if (a.type === 'Wargear' && !((m.wargear || {})[cleanName(a.name)] > 0)) continue;
+          const heal = healDice(a.desc);
+          if (heal) { const k = u.uid + '|' + a.name; if (perUnit.has(k)) continue; perUnit.add(k); }
+          else if (a.type === 'Faction') { if (armyWide.has(a.name)) continue; armyWide.add(a.name); }
+          else if (!mAlive) continue;
+          out.push({ u, m, a, heal, armyWide: a.type === 'Faction' && !heal });
+        }
+      });
+    }
+    for (const d of armies[R]?.detachments || []) for (const r of d.rules) out.push({ u: null, m: null, a: { name: r.name, desc: r.desc, type: 'Detachment' }, armyWide: true });
+    return out;
+  }
+  function stratTurnOk(s, R, active, ph) {
+    const tOk = !s.turn || /either/i.test(s.turn) || (/opponent/i.test(s.turn) ? active !== R : active === R);
+    const pOk = !s.phase || /any phase/i.test(s.phase) || s.phase.toLowerCase().includes(ph);
+    return tOk && pOk;
+  }
+  function roleStratBlocked(s, R, ev) {
+    if (cp(R) < (+s.cp || 0)) return 'Not enough CP';
+    if (st.turn.round === 1 && /cannot use this stratagem (during|in) the first battle round/i.test(stratParts(s.desc).restrictions)) return 'Not in the first battle round';
+    if (ev.kind !== 'phase' && samePhase(st.used?.[R]?.[s.name])) return 'Used this phase';
+    const tg = stratTargets(stratParts(s.desc).target);
+    if (tg.friendly && tg.friendly.length) {
+      // when the stratagem targets the unit involved (selected to fight, ends a charge…), that unit must fit
+      const rel = ['selFight', 'selShoot', 'charge', 'move', 'shot', 'fought'].includes(ev.kind) && ev.role === R ? [findUnit(R, ev.uid)]
+        : ev.kind === 'targeted' ? [findUnit(R, ev.targetUid)]
+        : ev.kind === 'destroyed' && ev.role === R ? unitList(R).filter(u => u.uid !== ev.uid) : unitList(R);   // not the unit just destroyed
+      if (!rel.filter(Boolean).some(u => aliveIn(R, u.uid) && membersOf(u).some(m => matchesKeywords(m.data, tg.friendly)))) return 'No eligible unit';
+    }
+    return '';
+  }
+
+  /** What in player R's army could trigger on this event. */
+  function candidatesFor(R, ev) {
+    if (!st?.turn) return [];
+    const out = [];
+    const own = ev.role === R;
+    const active = ev.active || st.turn.active, ph = ev.phase || phase();
+    const fits = t => {
+      if (ev.kind === 'phase') return t.kind === 'phase' && (t.phase === ph || t.phase === '*') && whoseOk(t.whose, R, active) && (t.at === ev.at || (t.at === 'during' && ev.at === 'start'));
+      if (ev.kind === 'destroyed') return own ? t.kind === 'destroyedOwn' && (t.model ? !!(ev.models || []).length : !!ev.gone) : ev.by?.role === R && !!ev.gone && t.kind === 'destroysEnemy';
+      if (ev.kind === 'targeted') return R === ev.targetRole && t.kind === 'targeted';
+      return t.kind === ev.kind && (t.who === 'own') === own;
+    };
+    // the unit of R's that the event is about (for rules that say "this unit")
+    const relUid = ev.kind === 'targeted' ? ev.targetUid : ev.kind === 'destroyed' ? (own ? ev.uid : ev.by?.uid) : own ? ev.uid : null;
+    for (const src of abilitySources(R)) {
+      const { u, m, a } = src;
+      const text = plainT(a.desc);
+      const trs = trigOf('a:' + a.name + ':' + a.desc.length, a.desc).filter(t => fits(t) && (t.kind === 'phase' || phasesOk(t.phases, R, ev)));
+      let hit = trs.length > 0, viaAura = false;
+      if (hit && trs.every(t => t.kind === 'phase')) {
+        if (trs.every(t => t.phase === '*') && !src.heal) hit = false;
+        if (trs.every(t => t.at === 'during') && !src.heal && (!ACTIVE_VERB.test(text) || PASSIVE.test(text))) hit = false;
+      }
+      if (hit && src.heal && !unitState(R, u.uid).models.some(x => !x.gone && x.w < x.W)) hit = false;   // nothing to heal
+      if (hit && ev.kind !== 'phase' && u && relUid && !/friendly|from your army/i.test(text) && relUid !== u.uid && !membersOf(u).some(x => x.uid === relUid)) hit = false;
+      const once = onceOf(a.name + ' ' + text);
+      if (hit && once && u && usedAlready(R, u.uid, (m?.uid || u.uid) + ':' + a.name, once)) hit = false;
+      // auras: a unit that just moved or charged may now be in (or out of) range
+      const aura = auraOf(a);
+      if (!hit && aura && u && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own) { hit = true; viaAura = true; }
+      if (hit) out.push({ kind: src.heal ? 'heal' : 'ability', name: a.name, src: u?.uid || null, member: m?.name || (src.armyWide ? 'Army rule' : 'Detachment rule'), memberUid: m?.uid || null, text: a.desc, aura: aura?.side || null, viaAura, once, heal: src.heal || null });
+    }
+    for (const s of armies[R]?.strats || []) {
+      if (/^COMMAND RE-?ROLL$/i.test(s.name)) continue;
+      const trs = stratTriggers(s).filter(t => fits(t) && (t.kind === 'phase' ? t.at !== 'during' && t.phase !== '*' : phasesOk(t.phases, R, ev)));
+      if (!trs.length || !stratTurnOk(s, R, active, ph) || roleStratBlocked(s, R, ev)) continue;
+      if (trs.some(t => t.model)) {   // a model that was just destroyed (e.g. brought back as a new unit)
+        const kw = (/One ([A-Z][A-Z /-]*?) model/.exec(stratParts(s.desc).target) || [])[1];
+        const okM = (ev.models || []).some(x => { const u = findUnit(R, x.uid), m = unitState(R, x.uid)?.models[x.i]; return u && m && (!kw || matchesKeywords(membersOf(u)[m.m ?? 0].data, [kw])) && !st.revived?.[R]?.[x.uid + '_' + x.i]; });
+        if (!okM) continue;
+      }
+      out.push({ kind: 'strat', name: s.name, stratId: s.id || s.name, text: s.desc, cp: +s.cp || 0, src: null, member: s.detachment || 'Core stratagem' });
+    }
+    return out;
+  }
+
+  function evText(ev, R) {
+    const who = r => (r === R ? 'Your' : nameOf(r) + "'s");
+    switch (ev.kind) {
+      case 'phase': return `${ev.at === 'start' ? 'Start' : 'End'} of ${ev.active === R ? 'your' : nameOf(ev.active) + "'s"} ${PNAME[ev.phase]} phase`;
+      case 'move': return `${who(ev.role)} ${ev.name} ${ev.move === 'advanced' ? 'advanced' : ev.move === 'fellback' ? 'fell back' : 'made a Normal move'}`;
+      case 'chargeDeclare': return `${who(ev.role)} ${ev.name} declared a charge against ${ev.targetName}`;
+      case 'charge': return `${who(ev.role)} ${ev.name} made a charge move and is engaged with ${ev.targetName}`;
+      case 'targeted': return `${who(ev.role)} ${ev.name} targets ${ev.targetRole === R ? 'your ' : ''}${ev.targetName}`;
+      case 'destroyed': return ev.gone ? `${who(ev.role)} ${ev.name} was destroyed by ${ev.by?.name || 'an attack'}` : `${(ev.models || []).map(x => x.name).join(', ')} (${who(ev.role)} ${ev.name}) was destroyed`;
+      case 'fought': return `${who(ev.role)} ${ev.name} has fought`;
+      case 'shot': return `${who(ev.role)} ${ev.name} has shot`;
+      case 'selFight': return `${who(ev.role)} ${ev.name} was selected to fight`;
+      default: return '';
+    }
+  }
+  const tidy = o => JSON.parse(JSON.stringify(o));   // Firebase refuses undefined values
+  /** Room updates that create prompts for every player for this event. */
+  function emitPrompts(ev, { endOf = false } = {}) {
+    const upd = {};
+    if (!st?.turn) return upd;
+    for (const R of roles()) {
+      const existing = Object.values(st.prompts?.[R] || {});
+      for (const c of candidatesFor(R, ev)) {
+        const key = [c.kind, c.name, c.src || '', ev.kind, ev.uid || '', ev.at || '', ev.phase || phase(), st.turn.round, ev.active || st.turn.active].join('|');
+        if (existing.some(p => p.key === key) || Object.values(upd).some(p => p.key === key)) continue;
+        upd[`prompts/${R}/p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`] = tidy({ ...c, key, ev, evText: evText(ev, R), endOf: endOf || null, t: Date.now() });
+      }
+    }
+    return upd;
+  }
+  const pruneAllPrompts = () => Object.fromEntries(roles().flatMap(r => Object.keys(st.prompts?.[r] || {}).map(id => [`prompts/${r}/${id}`, null])));
+  const myPrompts = () => Object.entries(st?.prompts?.[me] || {});
+  const unitPrompts = u => myPrompts().filter(([, p]) => p.src && (p.src === u.uid || membersOf(u).some(x => x.uid === p.src)));
+  const armyPrompts = () => myPrompts().filter(([, p]) => !p.src || !unitList(me).some(u => u.uid === p.src || membersOf(u).some(x => x.uid === p.src)));
+  const endPrompts = () => roles().flatMap(r => Object.values(st.prompts?.[r] || {}).filter(p => p.endOf));
+
+  // new prompts for this phone: one opens straight away, several get "!" marks
+  const seenPrompts = new Set();
+  let promptsInit = false;
+  function checkNewPrompts() {
+    if (!st?.turn || st.status !== 'playing') return;
+    const fresh = myPrompts().filter(([id]) => !seenPrompts.has(id));
+    fresh.forEach(([id]) => seenPrompts.add(id));
+    if (!promptsInit) { promptsInit = true; return; }
+    if (!fresh.length) return;
+    if (fresh.length === 1 && !document.querySelector('.sheet-wrap')) openPrompt(...fresh[0]);
+    else toast(`${fresh.length} rule${fresh.length > 1 ? 's' : ''} could trigger — tap the glowing !`, 3500);
+  }
+
+  function promptList(list, unit) {
+    const s = sheet(unit ? unit.name : 'Could trigger now');
+    s.body.append(h('div', { class: 'pad' },
+      h('p', { class: 'muted' }, 'These rules could go off right now. Tap one to check its conditions.'),
+      h('div', { class: 'aboxes' }, list.map(([id, p]) => h('button', { class: 'abox use-box alert-box', onclick: () => { s.close(); openPrompt(id, p); } },
+        h('div', { class: 'abox-top' }, h('b', {}, cleanName(p.name)), h('span', { class: 'cnt' }, p.kind === 'strat' ? p.cp + 'CP' : p.kind === 'fallback' ? 'MOVE' : '!')),
+        h('div', { class: 'abox-prof' }, p.evText), p.member && p.kind !== 'fallback' ? h('div', { class: 'abox-prof' }, p.member) : null))),
+      unit ? h('button', { class: 'btn ghost', style: { marginTop: '10px', width: '100%' }, onclick: () => { s.close(); myUnitSheet(unit); } }, 'Open unit sheet') : null));
+  }
+
+  function openPrompt(id, p) {
+    const clearIt = () => (id ? room.update({ [`prompts/${me}/${id}`]: null }) : Promise.resolve());
+    if (p.kind === 'fallback') { const u = findUnit(me, p.src); return u ? fallbackSheet(u, clearIt) : clearIt(); }
+    const s = sheet(cleanName(p.name));
+    const sp = p.kind === 'strat' ? stratParts(p.text) : null;
+    const conds = p.kind === 'heal' ? [] : conditionsOf(sp ? `${sp.when}. ${sp.target}` : p.text);
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'def-from' }, p.evText),
+      h('div', { class: 'muted' }, p.kind === 'strat' ? `Stratagem · ${p.cp}CP (you have ${cp(me)}CP) · ${p.member}` : p.member ? 'From ' + p.member : ''),
+      p.viaAura ? h('p', { class: 'banner' }, `Is ${p.ev?.name} within range of this aura now?`) : null,
+      conds.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'ARE THESE CONDITIONS MET?'), h('ul', { class: 'conds' }, conds.map(c => h('li', {}, c)))) : null,
+      h('details', { class: 'det', open: p.kind !== 'strat' ? true : null }, h('summary', {}, h('b', {}, 'Rules text')), h('div', { class: 'ab', html: p.text })),
+      h('div', { class: 'row gap', style: { marginTop: '10px' } },
+        h('button', { class: 'btn ghost grow', onclick: async () => { s.close(); await clearIt(); } }, conds.length || p.viaAura ? 'No' : 'Skip'),
+        h('button', { class: 'btn grow', onclick: async () => { s.close(); await clearIt(); resolveCandidate(p, p.ev); } }, p.kind === 'heal' ? 'Roll it' : p.kind === 'strat' ? `Yes — use (${p.cp}CP)` : 'Yes — trigger it'))));
+  }
+
+  /** The units an event is about, as seen by this player: theirs (enemy) and mine. */
+  function eventUnits(ev) {
+    if (!ev) return { enemy: null, mine: null };
+    const pack = (r, uid) => { const u = r && uid && findUnit(r, uid); return u ? { ...u, _role: r } : null; };
+    let enemy = null, mine = null;
+    if (ev.kind === 'targeted') { enemy = pack(ev.role, ev.uid); mine = pack(ev.targetRole, ev.targetUid); }
+    else if (ev.kind === 'destroyed') { if (ev.role === me) { enemy = pack(ev.by?.role, ev.by?.uid); mine = pack(me, ev.uid); } else enemy = pack(ev.role, ev.uid); }
+    else if (ev.role && ev.role !== me) { enemy = pack(ev.role, ev.uid); }
+    else if (ev.role === me) { mine = pack(me, ev.uid); if (ev.targetRole) enemy = pack(ev.targetRole, ev.targetUid); }
+    return { enemy, mine };
+  }
+
+  async function resolveCandidate(c, ev) {
+    const { enemy, mine } = eventUnits(ev);
+    if (c.kind === 'strat') {
+      const s = (armies[me]?.strats || []).find(x => (x.id || x.name) === c.stratId);
+      if (!s) return;
+      const tg = stratTargets(stratParts(s.desc).target);
+      const presetMine = mine && aliveIn(me, mine.uid) && ['selFight', 'selShoot', 'charge', 'move', 'targeted', 'shot', 'fought'].includes(ev?.kind) && tg.friendly && membersOf(mine).some(m => matchesKeywords(m.data, tg.friendly)) ? mine : null;
+      return useStrat(s, presetMine, { enemy, ev });
+    }
+    const u = c.src ? findUnit(me, c.src) || unitList(me).find(x => membersOf(x).some(y => y.uid === c.src)) : null;
+    const markUsed = async () => {
+      if (!c.once || !u) return;
+      const s = unitState(me, u.uid);
+      await room.update(putUnit(me, u.uid, { ...s, usedAb: { ...(s.usedAb || {}), [(c.memberUid || u.uid) + ':' + c.name]: stamp() } }));
+    };
+    if (c.kind === 'heal') { await markUsed(); return reanimateSheet(u, c.heal, c.name); }
+    await markUsed();
+    const text = plainT(c.text);
+    const action = stratAction(text);
+    if (action?.type === 'mortal' && u) return mortalRoll(u, action, cleanName(c.name), enemy);
+    if (action && (action.type === 'shoot' || action.type === 'fight') && u) return actionAttack(u, action, cleanName(c.name), /only that enemy unit|target only/i.test(text) ? enemy : null);
+    const enemySide = c.aura ? c.aura === 'enemy' : /\benemy unit|\bit is [A-Z][a-z]+\b/.test(text);
+    const side = enemySide ? (enemy?._role || opp) : me;
+    const pre = enemySide ? (enemy ? [enemy.uid] : []) : mine ? [mine.uid] : u && !c.aura ? [u.uid] : [];
+    buffBuilder({ name: c.name, desc: c.text, from: c.member || 'Army rule' }, null, { side, units: pre });
+  }
+
+  /** Reanimation Protocols and other healing: tap what the die landed on; wounds go to wounded models, then bring models back. */
+  function reanimateSheet(u, dice, name) {
+    if (!u) return;
+    const n = dice === 'D6' ? 6 : dice === 'D3' ? 3 : Math.max(1, +dice || 1);
+    const s = sheet(cleanName(name));
+    const draw = () => {
+      const cur = unitState(me, u.uid);
+      const live = cur.models.filter(m => !m.gone);
+      clear(s.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'def-from' }, h('b', {}, u.name), ` heals ${dice} wound${dice === '1' ? '' : 's'}`),
+        h('div', { class: 'wounds-left' },
+          h('div', {}, h('b', {}, `${live.filter(m => m.w > 0).length}/${live.length}`), h('small', {}, 'models')),
+          h('div', {}, h('b', {}, String(live.reduce((t, m) => t + m.W - Math.max(0, m.w), 0))), h('small', {}, 'wounds lost'))),
+        h('p', {}, dice === 'D3' ? 'Roll a D3 (or a D6: 1–2 = 1, 3–4 = 2, 5–6 = 3) and tap what it landed on.' : `Roll ${dice === 'D6' ? 'a D6' : dice} and tap the result.`),
+        h('div', { class: 'die-pick' }, Array.from({ length: n }, (_, i) => h('button', { class: 'die-btn', onclick: () => go(i + 1) }, String(i + 1)))),
+        h('p', { class: 'muted' }, 'Each wound heals a wounded model first; when none is wounded it returns a destroyed model with 1 wound, which the next wounds keep healing.')));
+    };
+    const go = async v => {
+      const cur = unitState(me, u.uid);
+      const r = reanimate(cur.models, v);
+      await room.update({ ...putUnit(me, u.uid, { ...cur, models: r.models }), ...log(`${cleanName(name)}: ${u.name} healed ${r.healed} wound(s)${r.returned ? ` and ${r.returned} model(s) returned` : ''} (rolled ${v}).`) });
+      clear(s.body).append(h('div', { class: 'pad' }, h('div', { class: 'res-big' },
+        h('div', {}, h('b', {}, String(v)), h('small', {}, 'rolled')), h('div', {}, h('b', {}, String(r.healed)), h('small', {}, 'wounds healed')), h('div', {}, h('b', {}, String(r.returned)), h('small', {}, 'models back'))),
+        h('p', { class: 'muted' }, `${u.name}: ${r.models.filter(m => !m.gone && m.w > 0).length}/${r.models.filter(m => !m.gone).length} models.`),
+        h('button', { class: 'btn big', onclick: () => s.close() }, 'Done')));
+    };
+    draw();
+  }
+
+  /** Stratagems that set a just-destroyed CHARACTER model back up as a new unit of 1 model. */
+  async function reviveModel(s, cost, ev) {
+    const kw = (/One ([A-Z][A-Z /-]*?) model/.exec(stratParts(s.desc).target) || [])[1];
+    const dead = unitList(me).flatMap(u => (unitState(me, u.uid)?.models || []).map((m, i) => ({ u, m, i })))
+      .filter(({ u, m, i }) => m.w <= 0 && !m.gone && isCharModel(u, m) && (!kw || matchesKeywords(membersOf(u)[m.m ?? 0].data, [kw])) && !st.revived?.[me]?.[u.uid + '_' + i]);
+    if (!dead.length) return toast('No destroyed model this stratagem can bring back');
+    const pre = (ev?.models || [])[0];
+    let pick = pre && dead.find(d => d.u.uid === pre.uid && d.i === pre.i);
+    if (!pick) pick = dead.length === 1 ? dead[0] : await new Promise(res => {
+      let done = false;
+      const sh = sheet(`${s.name}: which model?`, { onClose: () => { if (!done) res(null); } });
+      sh.body.append(h('div', { class: 'list' }, dead.map(d => h('button', { class: 'list-item', onclick: () => { done = true; sh.close(); res(d); } }, h('div', { class: 'li-main' }, h('b', {}, d.m.name), h('small', {}, 'from ' + d.u.name))))));
+    });
+    if (!pick) return;
+    if (cp(me) < cost) return toast('Not enough CP');
+    const member = membersOf(pick.u)[pick.m.m ?? 0];
+    const nu = member.uid + 'r' + Date.now().toString(36);
+    const half = Math.ceil(pick.m.W / 2);
+    const one = { uid: nu, name: member.name, role: 'bodyguard', size: 1, wargear: member.wargear || {}, enhancement: member.enhancement || null, data: member.data, warlord: !!member.warlord, photo: member.photo || null };
+    const pu = { uid: nu, name: member.name, size: 1, wargear: one.wargear, enhancement: one.enhancement, data: member.data, members: [one], revived: true };
+    const cur = unitState(me, pick.u.uid);
+    await room.update({
+      [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${s.name}`]: stamp(),
+      [`players/${me}/extra/${nu}`]: JSON.stringify(tidy(pu)),
+      ...putUnit(me, pick.u.uid, { ...cur, models: cur.models.map((m, i) => (i === pick.i ? { ...m, gone: true } : m)) }),
+      ...putUnit(me, nu, { models: [{ name: pick.m.name, W: pick.m.W, w: half, m: 0, char: false }], move: 'stationary', engaged: false, engagedWith: [], fired: [], struck: [], oneShot: [] }),
+      [`revived/${me}/${pick.u.uid}_${pick.i}`]: true,
+      ...log(`${st.players[me].name} used ${s.name} (${cost}CP): ${pick.m.name} returns as a new unit of 1 model with ${half} wounds (set up at the end of the phase, unengaged).`),
+    });
+    toast(`${pick.m.name} returns with ${half}W`);
+  }
+
+  // ---- reactions: the attacker / charger waits while the other player may use a rule ----
+  const reacted = new Set();
+  function reactWait(tRole, ev, text) {
+    if (!tRole || tRole === me) return Promise.resolve();
+    const list = candidatesFor(tRole, ev);
+    if (!list.length) return Promise.resolve();
+    return new Promise(res => {
+      let fin = false;
+      const q = ask('react', { to: tRole, ev: tidy(ev), text });
+      const s = sheet('Waiting for ' + nameOf(tRole), { onClose: () => { if (!fin) { fin = true; q.cancel(); res(); } } });
+      s.body.append(h('div', { class: 'pad' }, h('div', { class: 'spinner' }),
+        h('p', {}, `${nameOf(tRole)} can react (${list.map(c => cleanName(c.name)).join(', ')}).`),
+        h('button', { class: 'btn ghost', onclick: () => s.close() }, "Don't wait")));
+      q.promise.then(() => { if (!fin) { fin = true; s.el.remove(); res(); } });
+    });
+  }
+  function reactSheet(id, q) {
+    const list = candidatesFor(me, q.ev);
+    let answered = false;
+    const answer = () => { if (answered) return; answered = true; room.update({ [`req/${id}/answer`]: true }); };
+    const s = sheet('React?', { onClose: answer });
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'def-from' }, evText(q.ev, me)),
+      h('p', { class: 'muted' }, `${nameOf(q.from)} is waiting. You can use one of these now:`),
+      h('div', { class: 'aboxes' }, list.map(c => h('button', { class: 'abox use-box alert-box', onclick: async () => { s.el.remove(); await resolveCandidate(c, q.ev); answer(); } },
+        h('div', { class: 'abox-top' }, h('b', {}, cleanName(c.name)), h('span', { class: 'cnt' }, c.kind === 'strat' ? c.cp + 'CP' : '')),
+        h('div', { class: 'abox-prof' }, c.member), conditionsOf(c.kind === 'strat' ? stratParts(c.text).target : c.text).slice(0, 2).map(x => h('div', { class: 'abox-prof' }, x))))),
+      h('button', { class: 'btn big', style: { marginTop: '10px' }, onclick: () => { s.close(); } }, 'No reaction — continue')));
+    return s;
+  }
+
+  // ---- fall back (start of your Movement phase, for engaged units) ----
+  const fallbackPrompts = () => Object.fromEntries(unitList(me).filter(u => aliveIn(me, u.uid) && engagedNow(me, u)).map(u => [`prompts/${me}/f${u.uid}${Date.now().toString(36)}`,
+    tidy({ kind: 'fallback', name: 'Fall back?', src: u.uid, member: '', text: '', key: 'fallback|' + u.uid + '|' + st.turn.round, evText: `${u.name} is engaged at the start of your Movement phase`, ev: { kind: 'phase', at: 'start', phase: 'movement', active: me }, t: Date.now() })]));
+  function fallbackSheet(u, onDone) {
+    const s = sheet('Fall back? · ' + u.name);
+    const cur = unitState(me, u.uid);
+    const foes = (cur.engagedWith || []).filter(f => aliveIn(f.role, f.uid)).map(f => findUnit(f.role, f.uid)?.name).filter(Boolean);
+    const go = async mode => { s.el.remove(); await onDone?.(); if (mode) fallBack(u, mode); };
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'def-from' }, h('b', {}, u.name), ' is engaged', foes.length ? ' with ' + foes.join(', ') : '', '.'),
+      h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'IF IT FALLS BACK'),
+        h('ul', { class: 'conds' }, h('li', {}, 'It moves up to its Move characteristic and must end unengaged.'), h('li', {}, 'Until the end of the turn it cannot shoot, declare a charge or start an action — unless one of your rules says otherwise.'), h('li', {}, 'The enemy units it leaves stop being engaged with it.'))),
+      h('button', { class: 'btn big', onclick: () => go('Ordered Retreat') }, 'Ordered Retreat'), h('p', { class: 'muted' }, 'Only if the unit is not battle-shocked.'),
+      h('button', { class: 'btn ghost big', onclick: () => go('Desperate Escape') }, 'Desperate Escape'), h('p', { class: 'muted' }, 'If battle-shocked: make a hazard roll for each model, then (if not battle-shocked) a battle-shock roll.'),
+      h('button', { class: 'btn ghost big', onclick: () => go(null) }, 'Stay and fight')));
+  }
+  async function fallBack(u, mode) {
+    const cur = unitState(me, u.uid);
+    const upd = putUnit(me, u.uid, { ...cur, move: 'fellback', engaged: false, engagedWith: [] });
+    for (const f of cur.engagedWith || []) {
+      const fs = unitState(f.role, f.uid);
+      if (!fs) continue;
+      const rest = (fs.engagedWith || []).filter(x => !(x.role === me && x.uid === u.uid));
+      Object.assign(upd, putUnit(f.role, f.uid, { ...fs, engagedWith: rest, engaged: rest.some(x => aliveIn(x.role, x.uid)) }));
+    }
+    await room.update({ ...upd, ...emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: 'fellback' }), ...log(`${u.name} fell back (${mode}).`) });
+    toast(`${u.name} fell back — it can't shoot or charge this turn`, 3000);
+  }
+  async function setMove(u, k) {
+    const s = unitState(me, u.uid);
+    if (k === 'fellback' && s.engaged) return fallbackSheet(u, null);
+    const ev = ['moved', 'advanced', 'fellback'].includes(k) && s.move !== k ? emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: k }) : {};
+    await room.update({ ...putUnit(me, u.uid, { ...s, move: k }), ...ev });
+  }
+
+  // ---- charge phase: one unit at a time, target, distance, 2D6 ----
+  const addFoe = (list, role, uid) => [...(list || []).filter(x => !(x.role === role && x.uid === uid)), { role, uid }];
+  function chargeFlow() {
+    const sh = sheet('Charge phase', { full: true });
+    const listView = () => {
+      const why = u => {
+        const s = unitState(me, u.uid);
+        if (samePhase(s.chargeTry)) return 'Already declared a charge this phase';
+        if (engagedNow(me, u)) return 'Engaged';
+        if (s.move === 'advanced') return 'Advanced this turn';
+        if (s.move === 'fellback') return 'Fell back this turn';
+        return '';
+      };
+      const mine = unitList(me).filter(u => aliveIn(me, u.uid));
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('p', { class: 'muted' }, 'Choose one unit to charge with. It must be within 12" of an enemy unit.'),
+        h('div', { class: 'list' }, mine.map(u => { const w = why(u); return h('button', { class: 'list-item' + (w ? ' dim' : ''), onclick: () => (w ? confirmBox(`${u.name}: ${w}. Charge anyway (only if a rule allows it)?`, 'Charge anyway').then(ok => ok && targetView(u)) : targetView(u)) },
+          h('div', { class: 'li-badge' }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, u.name), w ? h('small', {}, w) : h('small', { class: 'hl' }, 'Can charge'))); })),
+        h('button', { class: 'btn ghost big', style: { marginTop: '10px' }, onclick: () => sh.close() }, 'Done charging')));
+    };
+    const targetView = u => {
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('p', {}, h('b', {}, u.name), ' charges… choose the charge target:'),
+        h('div', { class: 'list' }, [opp, ...opps().filter(r => r !== opp)].flatMap(r => [opps().length > 1 ? h('div', { class: 'group-title' }, nameOf(r)) : null,
+          ...unitList(r).filter(t => aliveIn(r, t.uid)).map(t => h('button', { class: 'list-item', onclick: () => rollView(u, { ...t, _role: r }) },
+            h('div', { class: 'li-badge theirs' }, avatar(t.data.name, photoOf(membersOf(t)[0]))), h('div', { class: 'li-main' }, h('b', {}, t.name))))])),
+        h('button', { class: 'btn ghost', onclick: listView }, '‹ Back')));
+    };
+    const rollView = async (u, t) => {
+      const ev = { kind: 'chargeDeclare', role: me, uid: u.uid, name: u.name, targetRole: t._role, targetUid: t.uid, targetName: t.name };
+      await room.update({ ...putUnit(me, u.uid, { ...unitState(me, u.uid), chargeTry: stamp() }), ...log(`${u.name} declares a charge against ${t.name}.`) });
+      for (const r of opps()) await reactWait(r, ev, `${u.name} declared a charge against ${t.name}`);
+      let dist = Math.min(12, Math.max(2, view.charge || 7));
+      const distOut = h('b', {}, dist + '"');
+      const host = h('div');
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'atk-line' }, h('span', { class: 'atk-k' }, 'CHARGER'), u.name, h('span', { class: 'atk-k theirs', style: { marginLeft: '8px' } }, 'TARGET'), t.name),
+        h('div', { class: 'dist' }, h('div', { class: 'dist-top' }, h('span', {}, 'Distance needed to get engaged'), distOut),
+          h('input', { type: 'range', min: 1, max: 12, value: dist, oninput: e => { dist = view.charge = +e.target.value; distOut.textContent = dist + '"'; } })),
+        h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, '2D6'), h('span', {}, ' and tap both dice')),
+        host));
+      rollEntry(host, { n: 2, all: true, success: () => true, command: commandFor(me), tally: c => `Charge roll: ${c.reduce((a, k, f) => a + k * f, 0)}" · need ${dist}"`, confirm: () => 'Charge' })
+        .then(c => result(u, t, c.reduce((a, k, f) => a + k * f, 0), dist));
+    };
+    const result = async (u, t, total, dist) => {
+      const ok = total >= dist;
+      if (ok) {
+        const a = unitState(me, u.uid), b = unitState(t._role, t.uid);
+        await room.update({
+          ...putUnit(me, u.uid, { ...a, engaged: true, move: 'charged', engagedWith: addFoe(a.engagedWith, t._role, t.uid) }),
+          ...putUnit(t._role, t.uid, { ...b, engaged: true, engagedWith: addFoe(b.engagedWith, me, u.uid) }),
+          ...emitPrompts({ kind: 'charge', role: me, uid: u.uid, name: u.name, targetRole: t._role, targetUid: t.uid, targetName: t.name }),
+          ...log(`${u.name} charged ${t.name}: rolled ${total}" (needed ${dist}") — they are engaged.`) });
+      } else await room.update(log(`${u.name} failed its charge against ${t.name} (rolled ${total}", needed ${dist}").`));
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'res-big' }, h('div', {}, h('b', {}, total + '"'), h('small', {}, 'rolled')), h('div', {}, h('b', {}, dist + '"'), h('small', {}, 'needed'))),
+        h('p', { class: ok ? 'banner ok' : 'banner' }, ok ? `Charge successful! ${u.name} is engaged with ${t.name} and fights first this turn.` : 'Charge failed — the unit does not move.'),
+        h('button', { class: 'btn big', onclick: listView }, 'Charge with another unit'),
+        h('button', { class: 'btn ghost big', onclick: () => sh.close() }, 'Done charging')));
+    };
+    listView();
+  }
+
+  // ---- fight phase: players alternate choosing units; units that charged fight first ----
+  const fightsFirst = (R, u) => unitState(R, u.uid)?.move === 'charged' || membersOf(u).some(m => m.data.abilities.some(a => /^fights first$/i.test(a.name)));
+  const canFight = (R, u, done, step) => aliveIn(R, u.uid) && engagedNow(R, u) && !done?.[R]?.[u.uid] && (step !== 'ff' || fightsFirst(R, u));
+  function nextFight(after, done) {
+    const order = roles(), n = order.length;
+    const start = after ? order.indexOf(after) + 1 : order.indexOf(st.turn.active);
+    for (const step of ['ff', 'rest']) for (let k = 0; k < n; k++) {
+      const r = order[(start + k) % n];
+      if (unitList(r).some(u => canFight(r, u, done, step))) return { step, picker: r, over: false };
+    }
+    return { step: 'rest', picker: null, over: true };
+  }
+  const initFight = () => ({ seq: 1, done: {}, last: null, ...nextFight(null, {}) });
+  let shownFight = '', fightRefresh = null;
+  function checkFight() {
+    const f = st?.fight;
+    if (phase() !== 'fight' || !f || f.over || f.picker !== me) return;
+    const key = `${st.turn.round}|${st.turn.active}|${f.seq}`;
+    if (key === shownFight) return;
+    shownFight = key;
+    if (!document.querySelector('.sheet-wrap')) fightPicker();
+    else toast('Your turn to choose a unit to fight', 3000);
+  }
+  function fightPicker() {
+    const f = st.fight || {};
+    const list = unitList(me).filter(u => canFight(me, u, f.done, f.step));
+    const last = f.last && findUnit(f.last.role, f.last.uid);
+    const vsLast = u => !!f.last && (unitState(me, u.uid).engagedWith || []).some(x => x.role === f.last.role && x.uid === f.last.uid);
+    list.sort((a, b) => vsLast(b) - vsLast(a));
+    const s = sheet(f.step === 'ff' ? 'Fights First: choose a unit' : 'Fight: choose a unit');
+    const foeNames = u => (unitState(me, u.uid).engagedWith || []).filter(x => aliveIn(x.role, x.uid)).map(x => findUnit(x.role, x.uid)?.name).filter(Boolean).join(', ');
+    s.body.append(h('div', { class: 'pad' },
+      h('p', { class: 'muted' }, last ? `${f.last.role === me ? 'Your' : nameOf(f.last.role) + "'s"} ${last.name} just fought. Your pick.` : 'Players take turns choosing a unit to fight, starting with the player whose turn it is. Units that charged this turn fight first.'),
+      list.length ? h('div', { class: 'list' }, list.map(u => h('button', { class: 'list-item' + (vsLast(u) ? ' hot' : ''), onclick: () => { s.close(); beforeFight(u); } },
+        h('div', { class: 'li-badge' }, avatar(u.data.name, photoOf(membersOf(u)[0]))),
+        h('div', { class: 'li-main' }, h('b', {}, u.name), h('small', {}, (fightsFirst(me, u) ? 'FIGHTS FIRST · ' : '') + (foeNames(u) ? 'vs ' + foeNames(u) : 'engaged')))))) : h('p', {}, 'None of your units can fight now.'),
+      !list.length ? h('button', { class: 'btn big', onclick: () => { s.close(); passFight(); } }, 'Pass') : null));
+  }
+  async function passFight() {
+    const f = st.fight || {};
+    const nx = nextFight(me, f.done || {});
+    await room.update({ fight: tidy({ ...f, ...nx, seq: (f.seq || 0) + 1 }) });
+  }
+  function beforeFight(u) {
+    const ev = { kind: 'selFight', role: me, uid: u.uid, name: u.name };
+    const cands = candidatesFor(me, ev);
+    // fight-phase stratagems that can target this unit now
+    const now = (armies[me]?.strats || []).filter(x => !cands.some(c => c.stratId === (x.id || x.name)) && !/^COMMAND RE-?ROLL$/i.test(x.name) && stratEligible(x) && /fight/i.test(x.phase || '')
+      && !stratTriggers(x).some(t => t.kind !== 'phase') && !stratBlocked(x, u) && (() => { const tg = stratTargets(stratParts(x.desc).target); return tg.friendly && membersOf(u).some(m => matchesKeywords(m.data, tg.friendly)); })());
+    if (!cands.length && !now.length) return fightSheet(u);
+    const s = sheet('Before ' + u.name + ' fights');
+    s.body.append(h('div', { class: 'pad' },
+      h('p', { class: 'muted' }, 'You can use these now. Then tap Fight.'),
+      h('div', { class: 'aboxes' }, [...cands.map(c => h('button', { class: 'abox use-box alert-box', onclick: () => resolveCandidate(c, ev) },
+        h('div', { class: 'abox-top' }, h('b', {}, cleanName(c.name)), h('span', { class: 'cnt' }, c.kind === 'strat' ? c.cp + 'CP' : '')), h('div', { class: 'abox-prof' }, c.member))),
+      ...now.map(x => h('button', { class: 'abox strat-box', onclick: () => useStrat(x, u) }, h('div', { class: 'abox-top' }, h('b', {}, x.name), h('span', { class: 'cnt' }, x.cp + 'CP')), h('div', { class: 'abox-prof' }, plainT(stratParts(x.desc).effect).slice(0, 110))))]),
+      h('button', { class: 'btn big', style: { marginTop: '10px' }, onclick: () => { s.close(); fightSheet(u); } }, '⚔ Fight')));
+  }
+  function fightSheet(u) {
+    const sh = sheet('⚔ ' + u.name, { full: true, onClose: () => { fightRefresh = null; } });
+    const finish = async () => {
+      sh.close();
+      const f = st.fight || {};
+      const done = { ...(f.done || {}), [me]: { ...((f.done || {})[me] || {}), [u.uid]: true } };
+      const nx = nextFight(me, done);
+      await room.update({ fight: tidy({ ...f, ...nx, done, seq: (f.seq || 0) + 1, last: { role: me, uid: u.uid } }), ...emitPrompts({ kind: 'fought', role: me, uid: u.uid, name: u.name }), ...log(`${u.name} has fought.`) });
+      toast(nx.over ? 'All fights resolved' : `${nx.picker === me ? 'You choose' : nameOf(nx.picker) + ' chooses'} the next unit`, 3000);
+    };
+    const draw = () => {
+      const s = unitState(me, u.uid);
+      if (!s) return;
+      const mem = membersOf(u);
+      const isMV = mem.some(x => defence(x.data).isMV);
+      const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0), s.lost?.[mi] || {}));
+      const foes = (s.engagedWith || []).filter(f => aliveIn(f.role, f.uid));
+      const boxes = mem.flatMap((x, mi) => x.data.weapons.filter(w => w.type === 'Melee' && (left[mi][w.name] ?? 0) > 0).map(w => {
+        const key = `${mi}:${w.name}`, count = left[mi][w.name], used = (s.struck || []).includes(key);
+        const extra = { key, count, isMV, by: mem.length > 1 ? x.name : '', foes };
+        return h('button', { class: 'abox' + (used ? ' off' : ''), onclick: () => {
+          if (w.profiles.length === 1) return targetPicker(u, w, w.profiles[0], extra);
+          const s2 = sheet('Choose profile: ' + w.name);
+          s2.body.append(h('div', { class: 'aboxes pad' }, w.profiles.map(p => h('button', { class: 'abox', onclick: () => { s2.close(); targetPicker(u, w, p, extra); } }, h('b', {}, p.name), h('div', { class: 'abox-prof' }, `A${p.A} · ${p.BS}+ · S${p.S} · AP${p.AP} · D${p.D}`)))));
+        } },
+          h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count)),
+          w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}A${p.A} · ${p.BS}+ · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
+          used ? h('div', { class: 'why' }, 'Attacks made') : null);
+      }));
+      clear(sh.body).append(h('div', { class: 'pad' },
+        h('div', { class: 'def-from' }, foes.length ? ['Engaged with ', h('b', {}, foes.map(f => findUnit(f.role, f.uid)?.name).join(', '))] : 'Engaged'),
+        h('p', { class: 'muted' }, 'Pile in: each model can move up to 3" closer to the nearest enemy. Then make attacks with each melee weapon:'),
+        boxes.length ? h('div', { class: 'aboxes' }, boxes) : h('p', { class: 'muted' }, 'No melee weapons left.'),
+        h('p', { class: 'muted' }, 'Consolidate: afterwards each model can move up to 3".'),
+        h('button', { class: 'btn big', style: { marginTop: '10px' }, onclick: finish }, 'Done fighting')));
+    };
+    fightRefresh = draw;
+    draw();
+  }
+
+  // ---- phases: end-of-phase reactions, then the next phase starts ----
+  let advancing = false;
+  async function closePhase(then) {
+    const upd = emitPrompts({ kind: 'phase', at: 'end', phase: phase(), active: me }, { endOf: true });
+    if (!Object.keys(upd).length) return then === 'end' ? finishTurn() : advancePhase();
+    await room.update({ ...upd, 'turn/closing': then });
+  }
+  function checkClosing() {
+    if (!myTurn() || !st.turn.closing || advancing || endPrompts().length) return;
+    if (st.turn.closing === 'end') finishTurn(); else advancePhase();
+  }
+  async function advancePhase(to) {
+    to = to || nextPhase()?.[0];
+    if (!to || advancing) return;
+    advancing = true;
+    try {
+      const ev = { kind: 'phase', at: 'start', phase: to, active: me };
+      await room.update({ ...pruneAllPrompts(), 'turn/phase': to, 'turn/closing': null, fight: to === 'fight' ? tidy(initFight()) : null,
+        ...emitPrompts(ev), ...(to === 'movement' ? fallbackPrompts() : {}) });
+    } finally { advancing = false; }
+    if (to === 'charge') setTimeout(chargeFlow, 250);
+  }
+
+  // ---- events from attacks: targeted (reactions), shot, destroyed ----
+  const shotOnce = new Set();
+  function attackEvents(tr, target, before, after, unit, weapon) {
+    const upd = {};
+    if (weapon.type !== 'Melee' && phase() === 'shooting') {
+      const k = `${st.turn.round}|${st.turn.active}|${unit.uid}`;
+      if (!shotOnce.has(k)) { shotOnce.add(k); Object.assign(upd, emitPrompts({ kind: 'shot', role: me, uid: unit.uid, name: unit.name })); }
+    }
+    const gone = before.some(m => m.w > 0) && !after.some(m => m.w > 0);
+    const models = after.map((m, i) => ({ m, i })).filter(({ m, i }) => before[i]?.w > 0 && m.w <= 0 && isCharModel(target, m)).map(({ m, i }) => ({ uid: target.uid, i, name: m.name }));
+    if (gone || models.length) Object.assign(upd, emitPrompts({ kind: 'destroyed', role: tr, uid: target.uid, name: target.name, gone, models, by: { role: me, uid: unit.uid, name: unit.name } }));
+    return upd;
+  }
+
+  const unsub = room.subscribe(s => { st = s; parse(); syncOpp(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) { pruneEffects(); checkClosing(); setTimeout(() => { checkNewPrompts(); checkFight(); fightRefresh && fightRefresh(); }, 150); } setTimeout(checkSpecialLosses, 300); });
   setCleanup(() => { unsub && unsub(); room.close(); });
 }
