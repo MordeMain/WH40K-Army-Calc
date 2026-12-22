@@ -1208,7 +1208,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         await reactWait(tRole, { kind: 'targeted', role: me, uid: unit.uid, name: unit.name, targetRole: tRole, targetUid: t.uid, targetName: t.name }, `${unit.name} targets ${t.name}`);
       }
       ts = unitState(tRole, t.uid) || ts;
-      attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: async args => { const res = await apply({ ...args, targetRole: tRole }); extra?.onApplied?.(); return res; }, ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
+      attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: async args => { const res = await apply({ ...args, targetRole: tRole, forced: !!extra?.forced }); extra?.onApplied?.(); return res; }, ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
         effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' })), ...enhEffects(unit, t, tRole, ts, w, extra?.key)],
         rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
         command: extra?.snap ? null : commandFor(me, unit), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
@@ -1238,14 +1238,15 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         ...unitList(tRole).filter(t => unitState(tRole, t.uid) && !isOff(tRole, t.uid)).sort((a, b) => open(b, tRole) - open(a, tRole)).map(t => row(t, tRole))])));
   }
 
-  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole }) {
+  async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole, forced }) {
     const tr = targetRole || opp;
     const a = unitState(me, unit.uid);
     const melee = weapon.type === 'Melee';
     const na = { ...a };
     key = key || '0:' + weapon.name;
     if (melee) na.struck = [...new Set([...(a.struck || []), key])];
-    else na.fired = [...new Set([...(a.fired || []), key])];
+    // shooting granted by a rule outside your Shooting phase never uses up the unit's normal shooting
+    else if (!forced || (myTurn() && phase() === 'shooting')) na.fired = [...new Set([...(a.fired || []), key])];
     if (oneShot) na.oneShot = [...new Set([...(a.oneShot || []), key])];
     const ts = unitState(tr, target.uid);
     await room.update({

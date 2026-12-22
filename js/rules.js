@@ -870,14 +870,24 @@ export function specialCarriers(unit, size, wargear, lost = {}) {
 
 // ---- interactive stratagems (shoot / fight / mortal-wound rolls) -------------------------------
 /**
+ * True when a rule makes a unit shoot now, on top of its normal shooting ("your unit can shoot as if it were your
+ * Shooting phase"). Rules that only allow or change normal shooting ("eligible to shoot in a turn in which it Fell
+ * Back", "each time this unit shoots") are not extra shooting.
+ */
+function givesShooting(text) {
+  const t = text.replace(/<[^>]*>/g, ' ').replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
+    .replace(/eligible to (?:shoot|be selected to shoot|make ranged attacks)|selected to shoot|(?:cannot|can't|not) shoot|stratagem to shoot|(?:each time|when|whenever) [^.,]*?\bshoots\b|only models equipped[^.]*/gi, ' ');
+  return /\bshoots\b|\bcan (?:immediately |then )?(?:either )?shoot\b|can make ranged attacks|\bshoot (?:again|using|at that)|as if it were your shooting phase/i.test(t);
+}
+/**
  * What a stratagem makes you do, if it's an action the app can walk through:
  *  { type: 'shoot', snap } | { type: 'fight' } | { type: 'mortal', dice, need, per, cap, selfOn1 }
  */
 export function stratAction(effectText) {
   const e = effectText || '';
-  if (/\bshoots?\b|can shoot|make ranged attacks|as if it were your shooting phase/i.test(e) && !/cannot shoot/i.test(e))
+  if (givesShooting(e))
     return { type: 'shoot', snap: /snap shooting/i.test(e) };
-  if (/(?<!fights first[^.]*)\b(can fight|fights\b(?! first)|select it to fight)/i.test(e) && !/fights first ability/i.test(e))
+  if (/(?<!fights first[^.]*)\b(can fight|fights\b(?! first)|select it to fight)/i.test(e.replace(/each time [^.,]*?\bshoots? or fights\b/gi, ' ')) && !/fights first ability/i.test(e))
     return { type: 'fight' };
   let m;
   if ((m = /roll (\w+|a number of) D6\s*(equal to the T characteristic[^:.]*)?[^:.]*?:?[^.]*?for each (\d)\+[^.]*?suffers (\d|D3|D6) mortal wounds?/i.exec(e))) {
@@ -885,7 +895,7 @@ export function stratAction(effectText) {
     const cap = /maximum of (\d+) mortal wounds/i.exec(e);
     return { type: 'mortal', dice: m[2] ? 'T' : (word || +m[1] || 'ask'), need: +m[3], per: m[4], cap: cap ? +cap[1] : null, selfOn1: /for each 1, your unit suffers 1 mortal wound/i.test(e) };
   }
-  if ((m = /roll one D6[^.]*?on a (\d)\+[^.]*?suffers (\d|D3|D6) mortal wounds?/i.exec(e)))
+  if ((m = /roll one D6[^.]*?on a (\d)\+(?![^.]*?(?:this model|this unit|your unit|the bearer(?:'s unit)?) suffers)[^.]*?suffers (\d|D3|D6) mortal wounds?/i.exec(e)))
     return { type: 'mortal', dice: 1, need: +m[1], per: m[2], cap: null, selfOn1: false };
   return null;
 }
