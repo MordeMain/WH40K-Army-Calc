@@ -13,13 +13,14 @@ const PH = { command: 'command', movement: 'movement', shooting: 'shooting', cha
  * is kept as a filter (phases) instead of being its own trigger.
  */
 export function triggersOf(text) {
-  const t = plain(text);
+  // "can shoot as if it were your Shooting phase" says how, not when
+  const t = plain(text).replace(/,? as if it were (?:your|the) (?:command|movement|shooting|charge|fight) phase/gi, '');
   const events = [];
   const add = e => { if (!events.some(x => x.kind === e.kind && x.who === e.who)) events.push(e); };
-  const U = "[\\w'\" ,./-]*?";   // keywords (and a range like 6\") between "friendly" and "unit"
+  const U = "(?:(?!\\benemy\\b)[\\w'\" ,./-])*?";   // keywords (and a range like 6\") between "friendly" and "unit"
   const EV = [
     ['targeted', 'own', new RegExp(`enemy unit (has )?selected its targets|enemy unit (that )?targets? (a|one or more) friendly|that targeted a friendly|(friendly|your|this)${U}unit${U} is selected as the target|targets one or more units from your army`, 'i')],
-    ['shot', 'enemy', /enemy unit has shot/i],
+    ['shot', 'enemy', /enemy unit has shot|enemy unit is selected to shoot, after that unit has shot/i],
     ['shot', 'own', new RegExp(`friendly${U}unit has shot|(this|your) unit has shot`, 'i')],
     ['fought', 'enemy', /enemy unit has (resolved its attacks|(shot or )?fought)/i],
     ['fought', 'own', new RegExp(`friendly${U}unit has (resolved its attacks|fought)`, 'i')],

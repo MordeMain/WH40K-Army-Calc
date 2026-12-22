@@ -1325,6 +1325,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return membersOf(u).some(x => matchesKeywords(x.data, kw.split(/\s*\/\s*|\s+or\s+/i).filter(Boolean)));
   }
   /** What in player R's army could trigger on this event. */
+  /** Does this unit carry that rule itself? Then it is already in its own aura, and the same aura counts once. */
+  const hasRule = (R, uid, name) => { const u = findUnit(R, uid); return !!u && membersOf(u).some((m, i) => m.data.abilities.some(x => x.name === name) && unitState(R, uid).models.some(x => (x.m ?? 0) === i && x.w > 0)); };
   function candidatesFor(R, ev) {
     if (!st?.turn) return [];
     const out = [];
@@ -1359,7 +1361,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (hit && once && u && usedAlready(R, u.uid, (m?.uid || u.uid) + ':' + a.name, once)) hit = false;
       // auras: a unit that just moved or charged may now be in (or out of) range
       const aura = auraOf(a);
-      if (!hit && aura && u && !(boost && ev.uid === u.uid) && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own && !shockEffect(a.desc) && auraFits(text, findUnit(ev.role, ev.uid)) && (!isContagion(a.name) || hasContagion(R))) { hit = true; viaAura = true; }
+      if (!hit && aura && u && !(boost && hasRule(R, ev.uid, a.name)) && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own && !shockEffect(a.desc) && auraFits(text, findUnit(ev.role, ev.uid)) && (!isContagion(a.name) || hasContagion(R))) { hit = true; viaAura = true; }
       if (hit) out.push({ kind: src.heal ? 'heal' : 'ability', name: a.name, src: isContagion(a.name) ? null : u?.uid || null, member: isContagion(a.name) ? 'Army rule' : m?.name || (src.armyWide ? 'Army rule' : 'Detachment rule'), memberUid: m?.uid || null, text: a.desc, aura: aura?.side || null, viaAura, when: died ? 'bearerDestroyed' : null, once, heal: src.heal || null });
     }
     for (const s of armies[R]?.strats || []) {
@@ -1632,14 +1634,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         if (!s.models.some(y => (y.m ?? 0) === mi && y.w > 0)) return;
         for (const a of m.data.abilities) {
           const b = reanimationBoost(a);
-          if (!b || (b.aura && x.uid === u.uid) || !auraFits(plainT(a.desc), u)) continue;
+          if (!b || !auraFits(plainT(a.desc), u)) continue;
           if (a.type === 'Wargear' && !((m.wargear || {})[cleanName(a.name)] > 0)) continue;
           const once = onceOf(a.name + ' ' + plainT(a.desc)), key = m.uid + ':' + a.name;
           if (once && usedAlready(me, x.uid, key, once)) continue;
-          const c = { name: a.name, text: a.desc, aura: b.aura ? 'friendly' : null, src: x.uid }, known = b.aura && st.effects?.[auraId(c, u.uid)] ? true : null;
+          const c = { name: a.name, text: a.desc, aura: b.aura ? 'friendly' : null, src: x.uid }, self = b.aura && x.uid === u.uid, known = self || (b.aura && st.effects?.[auraId(c, u.uid)]) ? true : null;   // a model is always in range of its own aura (22.01)
           const same = b.aura && out.find(o => o.c.name === a.name);   // the same aura only counts once (22.01)
-          if (same) { same.srcs.push(c); if (known) same.yes = true; continue; }
-          out.push({ ...b, c, srcs: [c], from: m.name, x, key, once, yes: known });
+          if (same) { same.srcs.push(c); if (known) same.yes = true; if (self) Object.assign(same, { self, from: m.name }); continue; }
+          out.push({ ...b, c, srcs: [c], from: m.name, self, x, key, once, yes: known });
         }
       });
     }
@@ -1664,8 +1666,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           h('div', {}, h('b', {}, `${live.filter(m => m.w > 0).length}/${live.length}`), h('small', {}, 'models')),
           h('div', {}, h('b', {}, String(live.reduce((t, m) => t + m.W - Math.max(0, m.w), 0))), h('small', {}, 'wounds lost'))),
         boosts.map(b => h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, cleanName(b.c.name)),
-          h('p', {}, `Is ${u.name} within ${b.range}" of ${b.srcs.length > 1 ? 'a ' : ''}${b.from}?${b.once ? ' Use it now?' : ''}`),
-          h('div', { class: 'seg' }, [[true, `Yes · +${b.extra}`], [false, 'No']].map(([v, l]) => h('button', { class: b.yes === v ? 'on' : '', onclick: () => { b.yes = v; draw(); } }, l))))),
+          b.self ? h('p', {}, `${b.from} is always within range of its own aura: +${b.extra}.`) : h('p', {}, `Is ${u.name} within ${b.range}" of ${b.srcs.length > 1 ? 'a ' : ''}${b.from}?${b.once ? ' Use it now?' : ''}`),
+          b.self ? null : h('div', { class: 'seg' }, [[true, `Yes · +${b.extra}`], [false, 'No']].map(([v, l]) => h('button', { class: b.yes === v ? 'on' : '', onclick: () => { b.yes = v; draw(); } }, l))))),
         sides(dice) ? h('p', {}, dice === 'D3' ? 'Roll a D3 (or a D6: 1–2 = 1, 3–4 = 2, 5–6 = 3) and tap what it landed on.' : 'Roll a D6 and tap the result.') : null,
         reroll ? h('p', { class: 'muted' }, 'This unit may re-roll this dice.') : null,
         sides(dice) ? pick(sides(dice), base, v => { base = v; if (!boosts.length) go(); }) : null,
@@ -1682,6 +1684,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const r = reanimate(cur.models, v);
       Object.assign(upd, putUnit(me, u.uid, { ...cur, models: r.models }));
       for (const b of boosts) {   // remember who is near; mark once-per-round rules as used
+        if (b.self) continue;
         if (b.aura) for (const c of b.srcs) { const id = `effects/${auraId(c, u.uid)}`; if (!b.yes) upd[id] = null; else if (c === b.srcs[0] && !b.srcs.some(y => st.effects?.[auraId(y, u.uid)])) upd[id] = auraEffect(c, me, u.uid); }
         else if (b.yes) { const k = `units/${me}/${b.x.uid}`, bs = upd[k] ? JSON.parse(upd[k]) : unitState(me, b.x.uid); Object.assign(upd, putUnit(me, b.x.uid, { ...bs, usedAb: { ...(bs.usedAb || {}), [b.key]: stamp() } })); }
       }
