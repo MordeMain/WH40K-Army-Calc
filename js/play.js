@@ -8,6 +8,7 @@ import { attackWizard } from './attack.js';
 import { triggersOf, conditionsOf, healDice, reanimate, auraOf, revivesModel } from './triggers.js';
 import { getPhoto, avatar } from './photos.js';
 import { unitMarks, markIcon } from './marks.js';
+import { transportInfo, canCarry, packing, isDedicated, firingDeck, specialDisembark } from './transport.js';
 import { ringGraphic, memberRanges, contagionSteps, isContagion, theme } from './ranges.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
@@ -346,7 +347,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return new Promise(res => {
       let done = false;
       const s = sheet(title, { onClose: () => { if (!done) res(null); } });
-      const all = rs.flatMap(r => unitList(r).filter(u => (unitState(r, u.uid)?.models || []).some(m => m.w > 0) && u.uid !== exclude && (!only || only(u))).map(u => ({ ...u, _role: r, name: rs.length > 1 ? `${u.name} · ${nameOf(r)}` : u.name })));
+      const all = rs.flatMap(r => unitList(r).filter(u => aliveIn(r, u.uid) && u.uid !== exclude && (!only || only(u))).map(u => ({ ...u, _role: r, name: rs.length > 1 ? `${u.name} · ${nameOf(r)}` : u.name })));
       const fits = u => membersOf(u).some(m => matchesKeywords(m.data, alts));
       const item = u => h('button', { class: 'list-item', onclick: () => { done = true; s.close(); res(u); } },
         h('div', { class: 'li-badge' + (u._role !== me ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name)));
@@ -455,6 +456,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const flags = [];
     if (s.shock && !dead) flags.push(h('span', { class: 'flag shock' }, 'SHOCKED'));
     if (s.engaged) flags.push(h('span', { class: 'flag eng' }, 'ENG'));
+    if (s.setUp && !dead) flags.push(h('span', { class: 'flag mv' }, 'SET UP'));
+    const cargo = cargoOf(r, u.uid);
     const tags = unitTags(r, u.uid);
     if (tags.length) tags.slice(0, 2).forEach(t => flags.push(h('span', { class: 'flag fx' }, t.toUpperCase().slice(0, 10))));
     else if (unitHasEffects(r, u.uid)) flags.push(h('span', { class: 'flag fx' }, 'FX'));
@@ -475,6 +478,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       mark ? h('div', { class: 'tile-diff' }, mark.label) : null,
       mem.some(m => m.warlord) ? h('span', { class: 'tile-wl', title: 'Warlord' }, '♛') : null,
       leaders.length ? h('div', { class: 'tile-lead' }, '★ ' + leaders.map(l => l.name).join(', ')) : null,
+      cargo.length ? h('div', { class: 'tile-cargo' }, `▣ ${cargo.reduce((t, x) => t + modelsIn(r, x), 0)} inside`) : null,
       h('div', { class: 'tile-models' }, dead ? 'DESTROYED' : `${alive.length}/${s.models.length} · ${leftW}W`),
       h('div', { class: 'wbar' }, h('span', { style: { width: (totalW ? (100 * leftW / totalW) : 0) + '%' } })),
       h('div', { class: 'flags' }, flags));
@@ -487,7 +491,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     clear(app).append(h('div', { class: 'game' },
       h('section', { class: 'half mine' },
         h('div', { class: 'half-head' }, h('b', {}, (st.players[me]?.name || 'You') + ' · ' + (myA?.factionName || '')), h('span', { class: 'row gap' }, ringBtn(me), h('span', { class: 'cp-pill' }, cp(me) + ' CP'))),
-        h('div', { class: 'tiles' }, unitList(me).map(u => unitTile(me, u)))),
+        h('div', { class: 'tiles' }, unitList(me).filter(u => !isInside(me, u.uid)).map(u => unitTile(me, u)))),
       h('div', { class: 'midbar' },
         h('div', { class: 'phases' }, PHASES.map(([k, l]) => h('button', {
           class: 'ph' + (t.phase === k ? ' on' : ''), disabled: !myTurn() ? true : null,
@@ -509,12 +513,17 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')),
           h('span', { class: 'row gap' }, ringBtn(opp), h('span', { class: 'cp-pill' }, cp(opp) + ' CP'),
             ffa() ? h('button', { class: 'cycle-btn', 'aria-label': 'Switch opponent', onclick: () => { const o = opps(); opp = o[(o.indexOf(opp) + 1) % o.length]; view.focus = opp; renderGame(); } }, '⟳') : null)),
-        h('div', { class: 'tiles' }, unitList(opp).map(u => unitTile(opp, u))))));
+        h('div', { class: 'tiles' }, unitList(opp).filter(u => !isInside(opp, u.uid)).map(u => unitTile(opp, u))))));
   }
 
   function phaseAction() {
     const f = st.fight;
     if (st.turn.closing) return h('div', { class: 'phase-act off' }, `End of phase: waiting for ${endPrompts().length} reaction(s)…`);
+    const wr = wrecked().length;
+    if (wr) return h('button', { class: 'phase-act hot', onclick: wreckSheet }, `☠ Emergency disembark: ${wr} unit${wr > 1 ? 's' : ''}`);
+    if (needsLoad(me) && phase() !== 'fight') return h('button', { class: 'phase-act hot', onclick: loadSheet }, '▣ Load your transports');
+    const ld = phase() === 'command' && opps().find(needsLoad);
+    if (ld) return h('div', { class: 'phase-act off' }, `${nameOf(ld)} is loading transports…`);
     const sh = shockPending().length;
     if (sh) return h('button', { class: 'phase-act hot', onclick: () => shockStepSheet() }, `☠ Battle-shock step: ${sh} unit${sh > 1 ? 's' : ''} must test`);
     if (phase() === 'charge' && myTurn()) return h('button', { class: 'phase-act', onclick: chargeFlow }, '⚡ Declare a charge');
@@ -579,7 +588,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       // foes that were destroyed no longer keep a unit engaged
       const ew = (s.engagedWith || []).filter(f => aliveIn(f.role, f.uid));
       const engaged = !!s.engaged && (!(s.engagedWith || []).length || ew.length > 0);
-      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary', engagedWith: ew, engaged }));
+      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary', setUp: false, engagedWith: ew, engaged }));
     }
     Object.assign(upd, pruneAllPrompts(), { 'turn/closing': null, 'turn/shocked': null, fight: null }, emitPrompts({ kind: 'phase', at: 'start', phase: 'command', active: next }));
     try { await room.update(upd); } finally { advancing = false; }
@@ -667,7 +676,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const s = sheet(src.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), { full: true });
     const draw = () => {
       const chip = (when, [k, v, label]) => h('button', { class: 'chip' + (st2[when][k] === v ? ' on' : ''), onclick: () => { if (st2[when][k] === v) delete st2[when][k]; else st2[when][k] = v; draw(); } }, label);
-      const units = unitList(st2.side).filter(u => (unitState(st2.side, u.uid)?.models || []).some(m => m.w > 0));
+      const units = unitList(st2.side).filter(u => aliveIn(st2.side, u.uid));
       clear(s.body).append(h('div', { class: 'pad' },
         text ? h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Rules text')), h('div', { class: 'ab', html: src.desc })) : null,
         h('div', { class: 'field' }, h('label', {}, 'Status name (shown on the units)'), h('input', { class: 'input', value: st2.tag, placeholder: 'e.g. Afflicted', oninput: e => { st2.tag = e.target.value; } })),
@@ -887,7 +896,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         h('div', { class: 'pad' }, h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data)), h('div', { class: 'ds-sec' }, 'MODELS'), modelTracker(owner, u, true),
           unitState(owner, u.uid)?.shock ? h('div', { class: 'banner shock' }, h('b', {}, 'BATTLE-SHOCKED')) : null,
           aliveIn(owner, u.uid) ? h('div', { class: 'chips' }, h('button', { class: 'chip', onclick: () => { s.close(); forceShock(owner, u, 0, 'Your opponent’s rule'); } }, '☠ Make it take a Battle-shock test')) : null,
-          ringPart(owner, u), enhancements(u)),
+          insidePart(owner, u), ringPart(owner, u), enhancements(u)),
         ...membersOf(u).map(x => datasheet(x.data, { counts: x.wargear })));
     };
     openSheetRefresh = draw;
@@ -927,6 +936,25 @@ async function gameScreen(code, role, { shell, setCleanup }) {
             w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
             ok ? null : h('div', { class: 'why' }, reason));
         }));
+      // Firing Deck X (24.14): the transport also shoots with up to X weapons of the models inside
+      const deckPart = () => {
+        const X = firingDeck(u.data), inside = cargoOf(me, u.uid);
+        if (!X || !inside.length || !alive) return null;
+        const free = X - (s.fired || []).reduce((t, k) => t + (+(/^fd(\d+):/.exec(k) || [])[1] || 0), 0);
+        const boxes = inside.flatMap(pu => { const ps = unitState(me, pu.uid); return membersOf(pu).flatMap((x, mi) => {
+          const lf = wargearLeft(x.data, x.size, x.wargear, ps.models.filter(m => (m.m ?? 0) === mi && m.w > 0), ps.lost?.[mi] || {});
+          return x.data.weapons.filter(w => w.type !== 'Melee' && (lf[w.name] ?? 0) > 0 && !w.profiles.every(p => /one shot/i.test(p.kw || ''))).map(w => {
+            const tail = `:${pu.uid}:${mi}:${w.name}`, used = (s.fired || []).some(k => k.endsWith(tail) && k.startsWith('fd')), count = Math.min(Math.max(free, 0), lf[w.name]);
+            const results = w.profiles.map(p => (!count && !used ? { ok: false, reason: `All ${X} Firing Deck weapons used` } : canUse(w, p, { ...ctxBase, shot: used, weaponKey: 'fd' + tail })));
+            const ok = results.some(r => r.ok), reason = used ? 'Already fired this turn' : results.find(r => !r.ok)?.reason;
+            return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => (count ? pickProfile(u, w, results, ok ? null : reason, { key: `fd${count}${tail}`, count, isMV, by: x.name }) : toast(reason)) },
+              h('div', { class: 'abox-top' }, h('b', {}, w.name, h('small', { class: 'by' }, ' · ' + x.name)), h('span', { class: 'cnt' }, '×' + (count || lf[w.name]))),
+              w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range}" · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
+              ok ? null : h('div', { class: 'why' }, reason));
+          });
+        }); });
+        return boxes.length ? [h('div', { class: 'ds-sec' }, `FIRING DECK ${X} · ${Math.max(free, 0)} LEFT`), h('p', { class: 'muted' }, 'Weapons of the models inside, fired by this transport. One weapon per model.'), h('div', { class: 'aboxes' }, boxes)] : null;
+      };
       const unitStrats = (armies[me].strats || []).filter(x => mem.some(m => (m.data.stratagems || []).includes(x.id)) || !x.detachmentId);
       const leaderAbilities = mem.slice(1).map(x => [x, x.data.abilities.filter(a => a.type !== 'Core' && a.type !== 'Faction' && a.type !== 'Wargear')]);
       const nowStrats = unitStrats.filter(stratEligible);
@@ -934,16 +962,18 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       clear(sh.body).append(h('div', { class: 'pad' },
         h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data, (u.data.leads || []).map(id => (armies[me].units.find(z => z.data.id === id) || {}).name).filter(Boolean))),
         mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
+        insidePart(me, u, () => sh.close()),
         h('div', { class: 'ds-sec' }, 'THIS TURN'),
         h('div', { class: 'chips' }, MOVES.map(([k, l]) => h('button', { class: 'chip' + (s.move === k ? ' on' : ''), onclick: () => setMove(u, k) }, l))),
         h('label', { class: 'toggle' }, h('input', { type: 'checkbox', checked: s.engaged, onchange: e => set({ engaged: e.target.checked }) }), h('span', {}, 'Engaged (within engagement range of an enemy)')),
         s.shock ? h('div', { class: 'banner shock' }, h('b', {}, 'BATTLE-SHOCKED'), ' · its Objective Control counts as nothing, you can’t use stratagems on it, it can’t start actions and it can only fall back with a Desperate Escape.') : null,
         alive ? h('div', { class: 'chips' }, h('button', { class: 'chip', onclick: () => shockSheet(u) }, '☠ Battle-shock test'),
           h('button', { class: 'chip' + (s.shock ? ' on' : ''), onclick: () => set({ shock: !s.shock }) }, s.shock ? 'Battle-shocked ✓' : 'Mark Battle-shocked'),
-          unitList(me).some(x => x.data.transport) && !u.data.transport ? ['Combat', 'Emergency'].map(k => h('button', { class: 'chip', onclick: () => disembark(u, k) }, `${k} disembark`)) : null) : null,
+          canEmbark(u) ? h('button', { class: 'chip', onclick: () => embarkSheet(u, () => sh.close()) }, '▣ Embark') : null) : null,
         dist,
         alive ? null : h('div', { class: 'banner' }, 'This unit is destroyed.'),
         h('div', { class: 'ds-sec' }, 'RANGED WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Ranged')),
+        deckPart(),
         h('div', { class: 'ds-sec' }, 'MELEE WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Melee')),
         h('div', { class: 'ds-sec' }, `STRATAGEMS NOW (${nowStrats.length}) · ${cp(me)}CP`),
         h('div', { class: 'aboxes' }, nowStrats.map(x => h('button', { class: 'abox strat-box' + (stratBlocked(x, u) ? ' off' : ''), onclick: () => stratDetail(x, u) },
@@ -1081,7 +1111,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     s.body.append(h('div', { class: 'list' },
       only ? h('p', { class: 'muted pad' }, 'This rule only lets you target this unit.') : melee ? h('p', { class: 'muted pad' }, `Only units engaged with ${unit.name} can be attacked.`) : null,
       owners.flatMap(tRole => [owners.length > 1 ? h('div', { class: 'group-title' }, nameOf(tRole) + ' · ' + (armies[tRole]?.factionName || '')) : null,
-        ...unitList(tRole).filter(t => unitState(tRole, t.uid)).sort((a, b) => open(b, tRole) - open(a, tRole)).map(t => row(t, tRole))])));
+        ...unitList(tRole).filter(t => unitState(tRole, t.uid) && !isInside(tRole, t.uid)).sort((a, b) => open(b, tRole) - open(a, tRole)).map(t => row(t, tRole))])));
   }
 
   async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole }) {
@@ -1123,7 +1153,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
   const whoseOk = (w, R, active) => w === 'any' || (w === 'own') === (active === R);
   const phasesOk = (phases, R, ev) => !phases.length || phases.some(p => (p.phase === (ev.phase || phase()) || p.phase === '*') && whoseOk(p.whose, R, ev.active || st.turn.active));
-  const aliveIn = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0);
+  /** Alive and on the table (units inside a transport are not on the battlefield). */
+  const aliveIn = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0) && !unitState(R, uid).in;
   const findUnit = (R, uid) => unitList(R).find(u => u.uid === uid);
   const isCharModel = (u, m) => (membersOf(u)[m.m ?? 0]?.data.keywords || []).some(k => /^character$/i.test(k));
   const ACTIVE_VERB = /\b(you can|can use|select (one|up to)|roll (one|a|\w+) D6|heals?|activates?|resurrect|gains? \d+ ?CP|must)\b/i;
@@ -1149,9 +1180,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         const mAlive = s.models.some(x => (x.m ?? 0) === mi && x.w > 0);
         const list = [...m.data.abilities, ...(m.enhancement ? [{ name: m.enhancement.name, desc: m.enhancement.desc, type: 'Enhancement' }] : [])];
         for (const a of list) {
+          if (s.in && a.type !== 'Faction') continue;   // embarked: nothing to measure from
           if (a.type === 'Core' || !a.desc || /^one shot$/i.test(a.name)) continue;
           if (a.type === 'Wargear' && !((m.wargear || {})[cleanName(a.name)] > 0)) continue;
           const heal = healDice(a.desc);
+          if (heal && s.in) continue;
           if (heal) { const k = u.uid + '|' + a.name; if (perUnit.has(k)) continue; perUnit.add(k); }
           else if (a.type === 'Faction') { if (armyWide.has(a.name)) continue; armyWide.add(a.name); }
           else if (!mAlive) continue;
@@ -1200,7 +1233,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (ev.kind === 'phase') return t.kind === 'phase' && (t.phase === ph || t.phase === '*') && whoseOk(t.whose, R, active) && (t.at === ev.at || (t.at === 'during' && ev.at === 'start'));
       if (ev.kind === 'destroyed') return own ? t.kind === 'destroyedOwn' && (t.model ? !!(ev.models || []).length : !!ev.gone) : ev.by?.role === R && !!ev.gone && t.kind === 'destroysEnemy';
       if (ev.kind === 'targeted') return R === ev.targetRole && t.kind === 'targeted';
-      return t.kind === ev.kind && (t.who === 'own') === own;
+      return t.kind === ev.kind && ev.move !== 'disembarked' && (t.who === 'own') === own;
     };
     // the unit of R's that the event is about (for rules that say "this unit")
     const relUid = ev.kind === 'targeted' ? ev.targetUid : ev.kind === 'destroyed' ? (own ? ev.uid : ev.by?.uid) : own ? ev.uid : null;
@@ -1240,7 +1273,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const who = r => (r === R ? 'Your' : nameOf(r) + "'s");
     switch (ev.kind) {
       case 'phase': return `${ev.at === 'start' ? 'Start' : 'End'} of ${ev.active === R ? 'your' : nameOf(ev.active) + "'s"} ${PNAME[ev.phase]} phase`;
-      case 'move': return `${who(ev.role)} ${ev.name} ${ev.move === 'advanced' ? 'advanced' : ev.move === 'fellback' ? 'fell back' : 'made a Normal move'}`;
+      case 'move': return `${who(ev.role)} ${ev.name} ${ev.move === 'advanced' ? 'advanced' : ev.move === 'fellback' ? 'fell back' : ev.move === 'disembarked' ? 'disembarked' : 'made a Normal move'}`;
       case 'chargeDeclare': return `${who(ev.role)} ${ev.name} declared a charge against ${ev.targetName}`;
       case 'charge': return `${who(ev.role)} ${ev.name} made a charge move and is engaged with ${ev.targetName}`;
       case 'targeted': return `${who(ev.role)} ${ev.name} targets ${ev.targetRole === R ? 'your ' : ''}${ev.targetName}`;
@@ -1269,7 +1302,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const pruneAllPrompts = () => Object.fromEntries(roles().flatMap(r => Object.keys(st.prompts?.[r] || {}).map(id => [`prompts/${r}/${id}`, null])));
   const myPrompts = () => Object.entries(st?.prompts?.[me] || {});
   const unitPrompts = u => myPrompts().filter(([, p]) => p.src && (p.src === u.uid || membersOf(u).some(x => x.uid === p.src)));
-  const armyPrompts = () => myPrompts().filter(([, p]) => !p.src || !unitList(me).some(u => u.uid === p.src || membersOf(u).some(x => x.uid === p.src)));
+  const armyPrompts = () => myPrompts().filter(([, p]) => !p.src || !unitList(me).some(u => !isInside(me, u.uid) && (u.uid === p.src || membersOf(u).some(x => x.uid === p.src))));
   const endPrompts = () => roles().flatMap(r => Object.values(st.prompts?.[r] || {}).filter(p => p.endOf));
 
   // New prompts for this phone. Rules set off by a unit (it moved, charged, was hit…) pop up one after
@@ -1637,33 +1670,198 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (se.type === 'set') { await room.update({ ...putUnit(R, target.uid, { ...unitState(R, target.uid), shock: true }), ...log(`${name}: ${target.name} is Battle-shocked.`) }); return toast(`${target.name} is Battle-shocked`); }
     return forceShock(R, findUnit(R, target.uid) || target, se.mod, name);
   }
-  /** One hazard roll per model: 1–2 = 1 mortal wound (3 if the whole unit is MONSTER/VEHICLE). */
-  function hazardRolls(u, reason) {
+  /**
+   * One hazard roll per model: 1–2 = 1 mortal wound (3 if the whole unit is MONSTER/VEHICLE).
+   * patch/extra are saved in the same update as the wounds. Resolves true once rolled, false if closed.
+   */
+  function hazardRolls(u, reason, patch = null, extra = null) {
     return new Promise(res => {
       const s0 = unitState(me, u.uid), n = s0.models.filter(m => m.w > 0).length;
       const per = membersOf(u).every(x => defence(x.data).isMV) ? 3 : 1;
       let fin = false;
-      const s = sheet('Hazard rolls', { onClose: () => { if (!fin) { fin = true; res(); } } });
+      const s = sheet('Hazard rolls', { onClose: () => { if (!fin) { fin = true; res(false); } } });
       const host = h('div');
       s.body.append(h('div', { class: 'pad' }, h('div', { class: 'def-from' }, h('b', {}, u.name), ' · ' + reason),
         h('div', { class: 'roll-call' }, h('span', {}, 'Roll '), h('span', { class: 'big-n' }, n), h('span', {}, ' dice · safe on '), h('span', { class: 'big-n' }, '3+')),
         h('p', { class: 'muted' }, `One hazard roll per model. Each 1 or 2 is ${per} mortal wound${per > 1 ? 's' : ''}.`), host));
       const fails = c => c[1] + c[2];
       rollEntry(host, { n, all: true, success: f => f >= 3, label: f => (f >= 3 ? 'safe' : 'ouch'), command: commandFor(me), tally: c => `Failed: ${fails(c)}`, confirm: () => 'Apply' }).then(async c => {
-        const mw = fails(c) * per;
-        const cur = unitState(me, u.uid);
-        if (mw) await room.update({ ...stateUpdates(me, u, { ...cur, models: applyMortals(cur.models, mw).models }), ...log(`${u.name} suffers ${mw} mortal wound(s) from hazard rolls (${reason}).`) });
+        fin = true;
+        const mw = fails(c) * per, cur = unitState(me, u.uid);
+        const models = mw ? applyMortals(cur.models, mw).models : cur.models;
+        if (mw || patch) await room.update({ ...stateUpdates(me, u, { ...cur, ...(patch || {}), models }), ...(extra ? extra() : {}), ...(mw ? log(`${u.name} suffers ${mw} mortal wound(s) from hazard rolls (${reason}).`) : {}) });
         toast(mw ? `${mw} mortal wound${mw > 1 ? 's' : ''} on ${u.name}` : 'No wounds lost');
-        fin = true; s.el.remove(); res();
+        s.el.remove(); res(true);
       });
     });
   }
-  /** Combat / emergency disembark: hazard rolls, then Battle-shocked and no charge this turn (core 18.04, 18.05). */
-  async function disembark(u, kind) {
-    if (!await confirmBox(`${u.name} made ${kind === 'Emergency' ? 'an emergency' : 'a combat'} disembark? It makes a hazard roll for each model, becomes Battle-shocked and can't charge this turn.`, 'Yes')) return;
-    await hazardRolls(u, `${kind.toLowerCase()} disembark`);
-    if (!aliveIn(me, u.uid)) return;
-    await room.update({ ...putUnit(me, u.uid, { ...unitState(me, u.uid), shock: true, noCharge: stamp() }), ...log(`${u.name} made ${kind === 'Emergency' ? 'an emergency' : 'a combat'} disembark and is Battle-shocked.`) });
+
+  // ======== transports (core rules 18): loading, embarking, disembarking ==========================
+  const hasModels = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0);
+  const isInside = (R, uid) => !!unitState(R, uid)?.in;
+  const cargoOf = (R, uid) => unitList(R).filter(u => unitState(R, u.uid)?.in === uid && hasModels(R, u.uid));
+  const cargoItem = (R, u) => ({ unit: u, counts: membersOf(u).map((x, i) => unitState(R, u.uid).models.filter(m => (m.m ?? 0) === i && m.w > 0).length) });
+  const modelsIn = (R, u) => unitState(R, u.uid).models.filter(m => m.w > 0).length;
+  const transportsOf = R => unitList(R).filter(u => hasModels(R, u.uid) && transportInfo(u.data));
+  const roomText = (t, cargo) => { const i = transportInfo(t.data), p = packing(i, cargo); return `${p ? p.used : '?'}/${p ? p.total : i.total}`; };
+  /** Battle round 1: does this player still have to say who starts inside their transports? */
+  const needsLoad = R => st?.status === 'playing' && st.turn.round === 1 && !st.players?.[R]?.choices?.loaded
+    && transportsOf(R).some(t => isDedicated(t.data) || unitList(R).some(u => canCarry(transportInfo(t.data), u)));
+  let loadAsked = false;
+  function loadSheet() {
+    const s = sheet('Load your transports', { full: true, onClose: () => setTimeout(tick, 200) });
+    const ts = transportsOf(me), where = new Map(unitList(me).map(u => [u.uid, unitState(me, u.uid)?.in || null]));
+    const riders = t => unitList(me).filter(u => where.get(u.uid) === t.uid && hasModels(me, u.uid));
+    const draw = () => {
+      clear(s.body).append(h('div', { class: 'pad' },
+        h('p', { class: 'muted' }, 'Tick the units that start the battle inside. They stay hidden on both phones until they disembark; tap the vehicle to see them.'),
+        ts.map(t => {
+          const info = transportInfo(t.data), inside = riders(t);
+          const can = unitList(me).filter(u => hasModels(me, u.uid) && canCarry(info, u));
+          return h('div', { class: 'load-box' },
+            h('div', { class: 'load-head' }, h('div', { class: 'li-badge' }, avatar(t.data.name, photoOf(membersOf(t)[0]))), h('b', {}, mk(t), t.name), h('span', { class: 'cnt' }, roomText(t, inside.map(u => cargoItem(me, u))))),
+            can.length ? h('div', { class: 'list' }, can.map(u => {
+              const on = where.get(u.uid) === t.uid, elsewhere = !on && where.get(u.uid) && ts.find(x => x.uid === where.get(u.uid));
+              const no = on ? '' : elsewhere ? `Inside ${elsewhere.name}` : packing(info, [...inside, u].map(x => cargoItem(me, x))) ? '' : 'Not enough room';
+              return h('label', { class: 'list-item check' + (no ? ' out' : on ? ' hot' : '') },
+                h('input', { type: 'checkbox', checked: on, disabled: no ? true : null, onchange: e => { where.set(u.uid, e.target.checked ? t.uid : null); draw(); } }),
+                h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name), h('small', { class: no ? 'why' : '' }, no || `${modelsIn(me, u)} model${modelsIn(me, u) > 1 ? 's' : ''}`)));
+            })) : h('p', { class: 'muted' }, 'None of your units can ride in it.'),
+            isDedicated(t.data) && !inside.length ? h('p', { class: 'banner' }, 'Dedicated Transport: if nobody starts inside, it counts as destroyed.') : null);
+        }),
+        h('button', { class: 'btn big', style: { marginTop: '10px' }, onclick: save }, 'Ready')));
+    };
+    const save = async () => {
+      const empty = ts.filter(t => isDedicated(t.data) && !riders(t).length);
+      if (empty.length && !await confirmBox(`${empty.map(t => t.name).join(', ')}: nobody starts inside. By the core rules an empty Dedicated Transport is destroyed before the battle. Continue?`, 'Continue')) return;
+      const upd = { [`players/${me}/choices/loaded`]: true };
+      for (const u of unitList(me)) {
+        const cur = unitState(me, u.uid), to = where.get(u.uid) || undefined;
+        if (cur && (cur.in || undefined) !== to) Object.assign(upd, putUnit(me, u.uid, { ...cur, in: to }));
+      }
+      for (const t of empty) { const cur = unitState(me, t.uid); Object.assign(upd, putUnit(me, t.uid, { ...cur, models: cur.models.map(m => ({ ...m, w: 0 })) })); }
+      const txt = ts.filter(t => riders(t).length).map(t => `${riders(t).map(u => u.name).join(', ')} in ${t.name}`).join('; ');
+      await room.update({ ...upd, ...log(`${nameOf(me)} loaded their transports: ${txt || 'nobody inside'}.${empty.length ? ` Empty Dedicated Transport destroyed: ${empty.map(t => t.name).join(', ')}.` : ''}`) });
+      s.close();
+    };
+    draw();
+  }
+
+  /** The "inside" part of a transport's sheet. */
+  function insidePart(R, t, close) {
+    if (!transportInfo(t.data)) return null;
+    const list = cargoOf(R, t.uid), mine = R === me;
+    return [h('div', { class: 'ds-sec' }, `INSIDE · ${roomText(t, list.map(u => cargoItem(R, u)))}`),
+      list.length ? h('div', { class: 'list' }, list.map(u => h('div', { class: 'list-item inside' },
+        h('div', { class: 'li-badge' + (mine ? '' : ' theirs') }, avatar(u.data.name, photoOf(membersOf(u)[0]))),
+        h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name), h('small', {}, `${modelsIn(R, u)} model${modelsIn(R, u) > 1 ? 's' : ''}${isShocked(R, u.uid) ? ' · BATTLE-SHOCKED' : ''}`)),
+        mine ? h('button', { class: 'btn', onclick: () => disembarkSheet(u, t, close) }, 'Disembark') : null)))
+        : h('p', { class: 'muted' }, 'Nobody inside.'),
+      mine && st.turn.round === 1 && phase() === 'command' ? h('button', { class: 'btn ghost', onclick: () => { close(); loadSheet(); } }, 'Change who starts inside') : null];
+  }
+
+  const OUT = {
+    tactical: { name: 'Tactical Disembark', dist: 3, text: 'Set up unengaged. It can then make a Normal or Advance move, and it can charge this turn.' },
+    combat: { name: 'Combat Disembark', dist: 6, hazard: true, noCharge: true, text: 'Only if a Tactical Disembark has no room. One hazard roll per model, then Battle-shocked. No charge this turn.' },
+    rapid: { name: 'Rapid Disembark', dist: 3, noCharge: true, text: 'The transport has already moved. Set up unengaged; no further move and no charge this turn.' },
+    assault: { name: 'Assault Disembark', dist: 3, text: 'The transport has already moved. Set up unengaged; no further move, but it can charge this turn.' },
+    shock: { name: 'Shock Disembark', dist: 3, noCharge: true, text: 'The transport has advanced. Set up unengaged; no further move and no charge this turn.' },
+  };
+  function disembarkSheet(u, t, closeParent) {
+    const ts = unitState(me, t.uid), us = unitState(me, u.uid), sp = specialDisembark(t.data);
+    const deep = membersOf(u).every(m => m.data.abilities.some(a => /^deep strike$/i.test(a.name)));
+    let list = [], why = '';
+    if (!myTurn() || phase() !== 'movement') why = 'Units can only disembark in your Movement phase.';
+    else if (samePhase(us.embarkedAt)) why = 'It got in this phase, so it can’t get out yet.';
+    else if (ts.move === 'fellback') why = `${t.name} fell back this phase, so nobody can disembark.`;
+    else if (ts.move === 'advanced') { if (sp.advanced) list = ['shock']; else why = `${t.name} advanced this phase, so nobody can disembark.`; }
+    else if (ts.move === 'moved') list = sp.moved && (!sp.moved.deep || deep) ? ['assault', 'rapid'] : ['rapid'];
+    else list = ['tactical', 'combat'];
+    const foes = (ts.engagedWith || []).filter(f => aliveIn(f.role, f.uid)), withFoes = new Set();
+    const s = sheet('Disembark · ' + u.name);
+    const card = (k, main) => h('button', { class: 'abox' + (main ? ' use-box' : ''), onclick: async () => {
+      const m = OUT[k];
+      if (!m.hazard) { s.close(); closeParent?.(); return getOut(u, t, m, []); }
+      if (await getOut(u, t, m, foes.filter(f => withFoes.has(f.uid)))) { s.close(); closeParent?.(); }
+    } }, h('div', { class: 'abox-top' }, h('b', {}, OUT[k].name), h('span', { class: 'cnt' }, `within ${OUT[k].dist}"`)), h('div', { class: 'abox-prof' }, OUT[k].text),
+      k === 'assault' && sp.moved ? h('div', { class: 'abox-prof' }, sp.moved.name) : k === 'shock' && sp.advanced ? h('div', { class: 'abox-prof' }, sp.advanced.name + (sp.advanced.cost ? ` · costs ${sp.advanced.cost}` : '')) : null);
+    s.body.append(h('div', { class: 'pad' },
+      h('div', { class: 'def-from' }, h('b', {}, u.name), ' gets out of ', h('b', {}, t.name)),
+      why ? h('p', { class: 'banner' }, why) : h('div', { class: 'aboxes' }, list.map((k, i) => card(k, i === 0))),
+      list.includes('combat') && foes.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'COMBAT DISEMBARK: SET UP ENGAGED WITH'), foes.map(f => h('label', { class: 'toggle' },
+        h('input', { type: 'checkbox', onchange: e => (e.target.checked ? withFoes.add(f.uid) : withFoes.delete(f.uid)) }), h('span', {}, findUnit(f.role, f.uid)?.name || 'enemy unit')))) : null,
+      h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Other ways out')), h('p', { class: 'muted' }, 'Only if a rule allows it, or the transport arrived from reserves this turn (Rapid).'),
+        h('div', { class: 'aboxes' }, Object.keys(OUT).filter(k => !list.includes(k)).map(k => card(k, false))))));
+  }
+  /** Put a unit back on the table. Resolves false if the hazard rolls were closed without rolling. */
+  async function getOut(u, t, m, foes) {
+    const cur = unitState(me, u.uid);
+    const patch = { in: undefined, embarkedAt: undefined, setUp: true, move: 'stationary', engaged: foes.length > 0, engagedWith: foes.map(f => ({ role: f.role, uid: f.uid })), ...(m.noCharge ? { noCharge: stamp() } : {}), ...(m.hazard ? { shock: true } : {}) };
+    const extra = () => ({
+      ...Object.assign({}, ...foes.map(f => { const fs = unitState(f.role, f.uid); return putUnit(f.role, f.uid, { ...fs, engaged: true, engagedWith: addFoe(fs.engagedWith, me, u.uid) }); })),
+      ...emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: 'disembarked' }),
+      ...log(`${u.name} disembarked from ${t.name} (${m.name})${m.hazard ? ' and is Battle-shocked' : ''}.`),
+    });
+    if (m.hazard) return hazardRolls(u, m.name, patch, extra);
+    await room.update({ ...putUnit(me, u.uid, { ...cur, ...patch }), ...extra() });
+    toast(`${u.name} disembarked: set up within ${m.dist}"${m.noCharge ? ', no charge this turn' : ''}`, 3500);
+    return true;
+  }
+
+  // A destroyed transport: everyone inside makes an emergency disembark (18.05) before it is removed.
+  const wrecked = () => (st?.status === 'playing' ? unitList(me).filter(u => isInside(me, u.uid) && hasModels(me, u.uid) && !hasModels(me, unitState(me, u.uid).in)) : []);
+  let wreckAsked = '', wreckTimer = 0;
+  function checkWrecks() {
+    const key = wrecked().map(u => u.uid).join();
+    if (!key) { wreckAsked = ''; return; }
+    if (key === wreckAsked) return;
+    if (document.querySelector('.sheet-wrap, .round-pop')) { clearTimeout(wreckTimer); wreckTimer = setTimeout(() => !closed && checkWrecks(), 900); return; }
+    wreckAsked = key;
+    wreckSheet();
+  }
+  function wreckSheet() {
+    const s = sheet('Transport destroyed!', { onClose: () => { openSheetRefresh = null; } });
+    const draw = () => {
+      const list = wrecked();
+      if (!list.length) return s.close();
+      clear(s.body).append(h('div', { class: 'pad' },
+        h('p', { class: 'banner shock' }, h('b', {}, 'EMERGENCY DISEMBARK'), ' · set up each model within 6" of the transport and as close to it as possible, unengaged if you can. Models that can’t be set up are destroyed.'),
+        h('p', { class: 'muted' }, 'One hazard roll per model. The unit is then Battle-shocked and can’t charge this turn.'),
+        h('div', { class: 'list' }, list.map(u => { const t = findUnit(me, unitState(me, u.uid).in);
+          return h('button', { class: 'list-item hot', onclick: () => getOut(u, t || { name: 'its transport' }, { name: 'Emergency Disembark', dist: 6, hazard: true, noCharge: true }, []) },
+            h('div', { class: 'li-badge' }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name), h('small', {}, `${modelsIn(me, u)} hazard rolls · out of ${t?.name || 'its transport'}`)), h('span', { class: 'chev' }, '⚄')); }))));
+    };
+    openSheetRefresh = draw;
+    draw();
+  }
+
+  /** Updates that free the enemies a unit was engaged with (it left the fight). */
+  function releaseFoes(u) {
+    const upd = {};
+    for (const f of unitState(me, u.uid).engagedWith || []) {
+      const fs = unitState(f.role, f.uid);
+      if (!fs) continue;
+      const rest = (fs.engagedWith || []).filter(x => !(x.role === me && x.uid === u.uid));
+      Object.assign(upd, putUnit(f.role, f.uid, { ...fs, engagedWith: rest, engaged: rest.some(x => aliveIn(x.role, x.uid)) }));
+    }
+    return upd;
+  }
+  const canEmbark = u => !u.data.transport && transportsOf(me).some(t => canCarry(transportInfo(t.data), u));
+  function embarkSheet(u, closeParent) {
+    const cur = unitState(me, u.uid);
+    const why = !myTurn() || phase() !== 'movement' ? 'Units embark in your Movement phase' : cur.setUp ? 'It was set up on the table this turn' : !['moved', 'advanced', 'fellback'].includes(cur.move) ? 'It must make a Normal, Advance or Fall Back move first' : '';
+    const s = sheet('Embark · ' + u.name);
+    s.body.append(h('div', { class: 'pad' }, h('p', { class: 'muted' }, 'Every model must be within 3" of the transport after its move.'), why ? h('p', { class: 'banner' }, why + '.') : null,
+      h('div', { class: 'list' }, transportsOf(me).filter(t => canCarry(transportInfo(t.data), u)).map(t => {
+        const inside = cargoOf(me, t.uid).map(x => cargoItem(me, x)), fits = packing(transportInfo(t.data), [...inside, cargoItem(me, u)]);
+        return h('button', { class: 'list-item' + (fits ? '' : ' out'), disabled: fits ? null : true, onclick: async () => {
+          if (why && !await confirmBox(`${why}. Embark anyway (only if a rule allows it)?`, 'Embark anyway')) return;
+          s.close(); closeParent?.();
+          const auras = Object.fromEntries(liveEffects().filter(([, e]) => e.aura && e.unit === u.uid).map(([id]) => [`effects/${id}`, null]));
+          await room.update({ ...releaseFoes(u), ...putUnit(me, u.uid, { ...unitState(me, u.uid), in: t.uid, embarkedAt: stamp(), engaged: false, engagedWith: [] }), ...auras, ...log(`${u.name} embarked in ${t.name}.`) });
+          toast(`${u.name} is inside ${t.name}`);
+        } }, h('div', { class: 'li-badge' }, avatar(t.data.name, photoOf(membersOf(t)[0]))), h('div', { class: 'li-main' }, h('b', {}, mk(t), t.name), h('small', { class: fits ? '' : 'why' }, `${roomText(t, inside)} used${fits ? '' : ' · not enough room'}`)));
+      }))));
   }
 
   // ======== ranges: Contagion Range by round, auras, circles =====================================
@@ -1751,13 +1949,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   };
   let plagueAsked = false;
   function checkChoices() {
-    if (plagueAsked || st.status !== 'playing' || !hasContagion(me) || st.players[me].choices?.plague || document.querySelector('.sheet-wrap, .round-pop')) return;
-    plagueAsked = true;
-    plagueSheet();
+    if (st.status !== 'playing' || document.querySelector('.sheet-wrap, .round-pop')) return;
+    if (!plagueAsked && hasContagion(me) && !st.players[me].choices?.plague) { plagueAsked = true; plagueSheet(); return; }
+    if (!loadAsked && needsLoad(me)) { loadAsked = true; loadSheet(); }
   }
   function plagueSheet() {
     return new Promise(res => {
-      const s = sheet('Choose your Plague', { onClose: () => res() });
+      const s = sheet('Choose your Plague', { onClose: () => { res(); setTimeout(tick, 200); } });
       s.body.append(h('div', { class: 'pad' }, h('p', { class: 'muted' }, 'It lasts the whole battle. Every Afflicted enemy unit has −1 Toughness and this effect; the app applies both.'),
         h('div', { class: 'aboxes' }, Object.entries(PLAGUES).map(([k, p]) => h('button', { class: 'abox use-box', onclick: async () => { await room.update({ [`players/${me}/choices/plague`]: k, ...log(`${nameOf(me)} chose ${p.name}.`) }); s.close(); } },
           h('div', { class: 'abox-top' }, h('b', {}, p.name)), h('div', { class: 'abox-prof' }, p.text))))));
@@ -1814,13 +2012,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
   async function fallBack(u, mode) {
     const cur = unitState(me, u.uid);
-    const upd = putUnit(me, u.uid, { ...cur, move: 'fellback', engaged: false, engagedWith: [] });
-    for (const f of cur.engagedWith || []) {
-      const fs = unitState(f.role, f.uid);
-      if (!fs) continue;
-      const rest = (fs.engagedWith || []).filter(x => !(x.role === me && x.uid === u.uid));
-      Object.assign(upd, putUnit(f.role, f.uid, { ...fs, engagedWith: rest, engaged: rest.some(x => aliveIn(x.role, x.uid)) }));
-    }
+    const upd = { ...putUnit(me, u.uid, { ...cur, move: 'fellback', engaged: false, engagedWith: [] }), ...releaseFoes(u) };
     await room.update({ ...upd, ...emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: 'fellback' }), ...log(`${u.name} fell back (${mode}).`) });
     toast(`${u.name} fell back — it can't shoot or charge this turn`, 3000);
     if (mode === 'Desperate Escape') {
@@ -2006,6 +2198,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   // ---- phases: end-of-phase reactions, then the next phase starts ----
   let advancing = false;
   async function closePhase(then) {
+    const ld = roles().filter(needsLoad);
+    if (ld.length && !await confirmBox(`${ld.map(r => (r === me ? 'You are' : nameOf(r) + ' is')).join(' and ')} not done loading transports. Move on anyway?`, 'Move on')) return;
     if (shockPending().length) return shockStepSheet(() => closePhase(then));
     const upd = emitPrompts({ kind: 'phase', at: 'end', phase: phase(), active: me }, { endOf: true });
     if (!Object.keys(upd).length) return then === 'end' ? finishTurn() : advancePhase();
@@ -2045,7 +2239,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   function tick() {
     if (closed || !st?.turn) return;
     if (st.status === 'playing') { checkRound(); checkChoices(); }
-    checkNewPrompts(); checkShockStep(); checkFight();
+    checkWrecks(); checkNewPrompts(); checkShockStep(); checkFight();
     fightRefresh && fightRefresh();
   }
   const unsub = room.subscribe(s => { st = s; parse(); syncOpp(); render(); refreshOpenSheet(); handleRequests(); if (st?.turn) { pruneEffects(); checkClosing(); setTimeout(tick, 150); } setTimeout(checkSpecialLosses, 300); });

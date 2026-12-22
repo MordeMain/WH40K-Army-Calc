@@ -15,7 +15,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
   opponentName = 'Your opponent', effects = [], rerolls = [], command = null, targetTags = [], tagNotes = [], snap = false }) {
   const melee = weapon.type === 'Melee';
   const opts = {
-    count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
+    count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move, setUpThisTurn: !!attackerState.setUp,
     phase, cover: false, targetVisible: true, attackerIsMV: !!isMV, precision: false,
   };
   // every effect / re-roll starts switched on, except abilities whose text has a condition
@@ -122,7 +122,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
       fxList.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'ACTIVE EFFECTS'),
         fxList.map(([id, text, src]) => toggle(on.get(id), h('span', {}, h('b', {}, text), h('small', {}, ' · ' + src)), v => { on.set(id, v); setup(); }))) : null,
       h('div', { class: 'field' }, h('label', {}, 'Weapons attacking (models with this weapon)'), stepper(opts.count, { min: 1, max: 60, onChange: v => { opts.count = v; setup(); } }),
-        attackerState?.models ? h('div', { class: 'hint' }, `${attackerState.models.filter(m => m.w > 0).length} of ${attackerState.models.length} models left — count set from the survivors; change it if a different model was removed.`) : null),
+        /^fd\d/.test(key || '') ? h('div', { class: 'hint' }, 'Firing Deck: at most one weapon per model inside.') : attackerState?.models ? h('div', { class: 'hint' }, `${attackerState.models.filter(m => m.w > 0).length} of ${attackerState.models.length} models left — count set from the survivors; change it if a different model was removed.`) : null),
       !melee ? toggle(opts.cover || fx.cover, 'Target has the benefit of cover', v => { opts.cover = v; setup(); }) : null,
       plan.precision && def.attached && (def.hasChar || opts.precision) ? toggle(opts.precision, 'Precision: allocate attacks to the attached CHARACTER first', v => { opts.precision = v; setup(); }) : null,
       plan.ab.indirect ? toggle(!opts.targetVisible, 'Target is not visible (indirect shooting)', v => { opts.targetVisible = !v; setup(); }) : null,

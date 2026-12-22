@@ -546,3 +546,13 @@ ul.conds li { margin-bottom: 4px; }
 .round-card { width: 100%; max-width: 340px; text-align: center; }
 .round-n { font: 700 18px/1.2 var(--robot); letter-spacing: .16em; color: var(--orange-hi); margin-bottom: 10px; }
 .round-card .btn { width: 100%; margin-top: 8px; }
+
+/* ---- transports ---- */
+.tile-cargo { font-size: 10px; line-height: 1.2; color: var(--orange-hi); font-weight: 700; }
+.load-box { background: var(--panel); border: 1px solid var(--line); padding: 8px; margin: 10px 0; }
+.load-box .list { padding: 0; }
+.load-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.load-head b { flex: 1; min-width: 0; }
+.list-item.inside { cursor: default; }
+.list-item.inside .btn { flex: none; min-height: 40px; padding: 0 12px; font-size: 12px; }
+.list-item.inside .li-main b, .load-box .li-main b { white-space: normal; }
