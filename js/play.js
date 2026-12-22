@@ -9,6 +9,9 @@ import { triggersOf, conditionsOf, healDice, reanimate, auraOf, revivesModel } f
 import { getPhoto, avatar } from './photos.js';
 import { unitMarks, markIcon } from './marks.js';
 import { transportInfo, canCarry, packing, isDedicated, firingDeck, specialDisembark } from './transport.js';
+import { withEnhancement, liveBonuses, bonusesOf, activatedText, cpDiscount, comesBack } from './enhance.js';
+import { inReserveText, reserveRules, mustReserve, putsInReserve, isAircraft, isFortification } from './reserves.js';
+import { updateNow } from './update.js';
 import { ringGraphic, memberRanges, contagionSteps, isContagion, theme } from './ranges.js';
 
 const PHASES = [['command', 'Command'], ['movement', 'Move'], ['shooting', 'Shoot'], ['charge', 'Charge'], ['fight', 'Fight']];
@@ -132,7 +135,7 @@ async function snapshot(army) {
   const idx = await loadIndex();
   const dets = f.detachments.filter(d => army.detachmentIds.includes(d.id));
   return {
-    name: army.name, factionId: army.factionId, factionName: army.factionName,
+    name: army.name, limit: army.limit || 2000, factionId: army.factionId, factionName: army.factionName,
     detachments: dets.map(d => ({ name: d.name, rules: d.rules })),
     strats: [...dets.flatMap(d => d.stratagems.map(s => ({ ...s, detachment: d.name }))), ...idx.coreStratagems],
     units: playUnits(army, f, dets),
@@ -144,7 +147,7 @@ function playUnits(army, f, dets) {
   const member = (au, role) => {
     const data = f.units.find(u => u.id === au.unitId);
     const enh = au.enhancementId ? dets.flatMap(d => d.enhancements).find(e => e.id === au.enhancementId) : null;
-    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, photo: getPhoto(data.id), warlord: au.uid === army.warlordUid, warlordCP: au.uid === army.warlordUid && warlordGivesCP(data), role, size: au.size, wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data };
+    return data && { uid: au.uid, name: au.nick ? `${au.nick} (${au.name})` : au.name, photo: getPhoto(data.id), warlord: au.uid === army.warlordUid, warlordCP: au.uid === army.warlordUid && warlordGivesCP(data), role, size: au.size, pts: (au.points || 0) + (au.enhancementCost || 0), wargear: au.wargear || {}, enhancement: enh ? { name: enh.name, desc: enh.desc } : null, data: withEnhancement(data, enh) };
   };
   const uids = new Set(army.units.map(u => u.uid));
   const out = [];
@@ -154,6 +157,8 @@ function playUnits(army, f, dets) {
     if (!bg) continue;
     const kids = army.units.filter(x => x.attachedTo === au.uid).map(x => member(x, f.units.find(d => d.id === x.unitId)?.support ? 'support' : 'leader')).filter(Boolean);
     const members = [bg, ...kids];
+    // abilities an enhancement gives to the whole unit (Stealth, Deep Strike, Scouts…)
+    for (const b of members) if (b.enhancement && (members.length > 1 || !/while (?:the|this) (?:bearer|model) is leading/i.test(b.enhancement.desc))) for (const m of members) if (m !== b) m.data = withEnhancement(m.data, b.enhancement, { bearer: false });
     out.push({ uid: bg.uid, name: members.map(m => m.name).join(' + '), size: bg.size, wargear: bg.wargear, enhancement: bg.enhancement, data: bg.data, members });
   }
   return out;
@@ -270,7 +275,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       rollEntry(host, {
         n: q.n, all: true, success: pass, label: f => (save ? (pass(f) ? 'saved' : 'fail') : (pass(f) ? 'ignored' : 'lost')),
         reroll: rr === '1' ? f => f === 1 : rr === 'all' ? f => !pass(f) : null,
-        command: save ? commandFor(me) : null,
+        command: save ? commandFor(me, unit) : null,
         hint: `Tap every die you rolled (${q.n}), hold to remove one.${rr ? ` You'll re-roll ${rr === '1' ? '1s' : 'failed dice'} next.` : ''}`,
         tally: c => (save ? `Failed: ${c.reduce((t, k, f) => t + (f && !pass(f) ? k : 0), 0)}` : `Ignored: ${c.reduce((t, k, f) => t + (f && pass(f) ? k : 0), 0)}`) + ` · ${c.reduce((t, k) => t + k, 0)}/${q.n} entered`,
         confirm: () => 'Done',
@@ -331,23 +336,26 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (dead.length) room.update(Object.fromEntries(dead.map(id => [`effects/${id}`, null])));
   }
   /** Command Re-roll for a player: 1CP, once per phase, re-rolls one die. */
-  function commandFor(role) {
+  function commandFor(role, unit = null) {
+    const rule = { name: 'COMMAND RE-ROLL', cp: 1 }, cost = () => (unit ? stratCost(rule, unit, role) : 1);
     return {
-      available: () => cp(role) >= 1 && !samePhase(st.used?.[role]?.['COMMAND RE-ROLL']),
+      cost,
+      available: () => cp(role) >= cost() && !samePhase(st.used?.[role]?.['COMMAND RE-ROLL']),
       use: async () => {
-        if (cp(role) < 1) { toast('Not enough CP'); return false; }
-        await room.update({ [`players/${role}/cp`]: cp(role) - 1, [`used/${role}/COMMAND RE-ROLL`]: stamp(), ...log(`${st.players[role].name} used COMMAND RE-ROLL (1CP).`) });
+        const c = cost();
+        if (cp(role) < c) { toast('Not enough CP'); return false; }
+        await room.update({ [`players/${role}/cp`]: cp(role) - c, [`used/${role}/COMMAND RE-ROLL`]: stamp(), ...discountUsed(rule, unit, role), ...log(`${st.players[role].name} used COMMAND RE-ROLL (${c}CP).`) });
         return true;
       },
     };
   }
   /** Pick a unit for a stratagem/ability; units matching the keywords first, the rest under "Other units". */
-  function pickUnit(role, alts, title, { exclude, only } = {}) {
+  function pickUnit(role, alts, title, { exclude, only, reserves } = {}) {
     const rs = Array.isArray(role) ? role : [role];   // several roles = units of every opponent
     return new Promise(res => {
       let done = false;
       const s = sheet(title, { onClose: () => { if (!done) res(null); } });
-      const all = rs.flatMap(r => unitList(r).filter(u => aliveIn(r, u.uid) && u.uid !== exclude && (!only || only(u))).map(u => ({ ...u, _role: r, name: rs.length > 1 ? `${u.name} · ${nameOf(r)}` : u.name })));
+      const all = rs.flatMap(r => unitList(r).filter(u => (reserves ? inRes(r, u) : aliveIn(r, u.uid)) && u.uid !== exclude && (!only || only(u))).map(u => ({ ...u, _role: r, name: rs.length > 1 ? `${u.name} · ${nameOf(r)}` : u.name })));
       const fits = u => membersOf(u).some(m => matchesKeywords(m.data, alts));
       const item = u => h('button', { class: 'list-item', onclick: () => { done = true; s.close(); res(u); } },
         h('div', { class: 'li-badge' + (u._role !== me ? ' theirs' : '') }, avatar(u.data.name, photoOf(membersOf(u)[0]))), h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name)));
@@ -490,8 +498,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const t = st.turn;
     clear(app).append(h('div', { class: 'game' },
       h('section', { class: 'half mine' },
-        h('div', { class: 'half-head' }, h('b', {}, (st.players[me]?.name || 'You') + ' · ' + (myA?.factionName || '')), h('span', { class: 'row gap' }, ringBtn(me), h('span', { class: 'cp-pill' }, cp(me) + ' CP'))),
-        h('div', { class: 'tiles' }, unitList(me).filter(u => !isInside(me, u.uid)).map(u => unitTile(me, u)))),
+        h('div', { class: 'half-head' }, h('b', {}, (st.players[me]?.name || 'You') + ' · ' + (myA?.factionName || '')), h('span', { class: 'row gap' }, resBtn(me), ringBtn(me), h('span', { class: 'cp-pill' }, cp(me) + ' CP'))),
+        h('div', { class: 'tiles' }, unitList(me).filter(u => !isOff(me, u.uid)).map(u => unitTile(me, u)))),
       h('div', { class: 'midbar' },
         h('div', { class: 'phases' }, PHASES.map(([k, l]) => h('button', {
           class: 'ph' + (t.phase === k ? ' on' : ''), disabled: !myTurn() ? true : null,
@@ -511,9 +519,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       h('section', { class: 'half theirs' },
         h('div', { class: 'half-head' },
           h('b', {}, (st.players[opp]?.name || 'Opponent') + ' · ' + (opA?.factionName || '')),
-          h('span', { class: 'row gap' }, ringBtn(opp), h('span', { class: 'cp-pill' }, cp(opp) + ' CP'),
+          h('span', { class: 'row gap' }, resBtn(opp), ringBtn(opp), h('span', { class: 'cp-pill' }, cp(opp) + ' CP'),
             ffa() ? h('button', { class: 'cycle-btn', 'aria-label': 'Switch opponent', onclick: () => { const o = opps(); opp = o[(o.indexOf(opp) + 1) % o.length]; view.focus = opp; renderGame(); } }, '⟳') : null)),
-        h('div', { class: 'tiles' }, unitList(opp).filter(u => !isInside(opp, u.uid)).map(u => unitTile(opp, u))))));
+        h('div', { class: 'tiles' }, unitList(opp).filter(u => !isOff(opp, u.uid)).map(u => unitTile(opp, u))))));
   }
 
   function phaseAction() {
@@ -521,11 +529,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (st.turn.closing) return h('div', { class: 'phase-act off' }, `End of phase: waiting for ${endPrompts().length} reaction(s)…`);
     const wr = wrecked().length;
     if (wr) return h('button', { class: 'phase-act hot', onclick: wreckSheet }, `☠ Emergency disembark: ${wr} unit${wr > 1 ? 's' : ''}`);
-    if (needsLoad(me) && phase() !== 'fight') return h('button', { class: 'phase-act hot', onclick: loadSheet }, '▣ Load your transports');
+    if (needsLoad(me) && phase() !== 'fight') return h('button', { class: 'phase-act hot', onclick: loadSheet }, '▣ Before the battle: transports and reserves');
     const ld = phase() === 'command' && opps().find(needsLoad);
-    if (ld) return h('div', { class: 'phase-act off' }, `${nameOf(ld)} is loading transports…`);
+    if (ld) return h('div', { class: 'phase-act off' }, `${nameOf(ld)} is setting up transports and reserves…`);
     const sh = shockPending().length;
     if (sh) return h('button', { class: 'phase-act hot', onclick: () => shockStepSheet() }, `☠ Battle-shock step: ${sh} unit${sh > 1 ? 's' : ''} must test`);
+    const late = lateUnits(me), can = myTurn() && phase() === 'movement' ? reserveList(me).filter(u => canArrive(u)) : [];
+    if (can.length) return h('button', { class: 'phase-act' + (late.length ? ' hot' : ''), onclick: () => reserveSheet(me) }, late.length ? `▽ Last chance: ${late.length} unit${late.length > 1 ? 's' : ''} must arrive now` : `▽ ${can.length} unit${can.length > 1 ? 's' : ''} can arrive from reserves`);
     if (phase() === 'charge' && myTurn()) return h('button', { class: 'phase-act', onclick: chargeFlow }, '⚡ Declare a charge');
     if (phase() === 'fight') {
       if (!f) return myTurn() ? h('button', { class: 'phase-act', onclick: () => room.update({ fight: tidy(initFight()) }) }, '⚔ Start the fights') : null;
@@ -588,8 +598,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       // foes that were destroyed no longer keep a unit engaged
       const ew = (s.engagedWith || []).filter(f => aliveIn(f.role, f.uid));
       const engaged = !!s.engaged && (!(s.engagedWith || []).length || ew.length > 0);
-      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary', setUp: false, engagedWith: ew, engaged }));
+      Object.assign(upd, putUnit(r, uid, { ...s, fired: [], struck: [], move: 'stationary', setUp: false, arrived: undefined, engagedWith: ew, engaged }));
     }
+    reserveTurnEnd(upd, round, newRound);
     Object.assign(upd, pruneAllPrompts(), { 'turn/closing': null, 'turn/shocked': null, fight: null }, emitPrompts({ kind: 'phase', at: 'start', phase: 'command', active: next }));
     try { await room.update(upd); } finally { advancing = false; }
     if (round > 5) toast('Battle round 5 is over — the battle ends!');
@@ -600,6 +611,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const logs = Object.values(st.log || {}).sort((a, b) => b.t - a.t);
     s.body.append(h('div', { class: 'pad' },
       h('button', { class: 'btn danger', style: { width: '100%', marginBottom: '6px' }, onclick: () => { s.close(); endGame(); } }, 'End game'),
+      h('button', { class: 'btn ghost', style: { width: '100%', marginBottom: '6px' }, onclick: updateNow }, '⟳ Update app (the game stays open)'),
       h('div', { class: 'field' }, h('label', {}, 'Your CP (manual adjust)'), stepper(cp(me), { min: 0, max: 99, onChange: v => room.update({ [`players/${me}/cp`]: v }) })),
       st.turn.round === 1 && st.turn.phase === 'command' ? opps().map(o => h('button', {
         class: 'btn ghost', style: { width: '100%', marginBottom: '6px' }, onclick: async () => {
@@ -722,8 +734,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
   /** Why a stratagem can't be used right now (no eligible units, CP, used this phase), or '' if it can. */
   function stratBlocked(s, forUnit = null) {
-    if (cp(me) < (+s.cp || 0)) return 'Not enough CP';
+    if (cp(me) < (forUnit ? stratCost(s, forUnit) : cheapest(s, me))) return 'Not enough CP';
     if (samePhase(st.used?.[me]?.[s.name])) return 'Used this phase';
+    if (st.turn.round === 1 && /cannot use this stratagem (during|in) the first battle round/i.test(plainT(s.desc))) return 'Not in the first battle round';
+    const fromRes = inReserveText(stratParts(s.desc).target);
+    if (fromRes) return (forUnit ? [forUnit] : unitList(me)).some(u => canComeBy(s, me, u)) ? '' : 'No eligible unit in reserves';
     if (st.used?.[me]?.[s.name] && ONCE_BATTLE.test(plainT(s.desc))) return 'Used this battle';
     if (/^insane bravery$/i.test(s.name)) return 'Offered when you take a Battle-shock test';
     if (forUnit && isShocked(me, forUnit.uid)) return 'This unit is Battle-shocked';
@@ -736,8 +751,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return '';
   }
   async function useStrat(s, preset, ctx = {}) {
-    const cost = +s.cp || 0;
-    if (cp(me) < cost) return toast('Not enough CP');
+    let cost = +s.cp || 0;
+    if (cp(me) < cheapest(s, me)) return toast('Not enough CP');
     const key = s.name;
     // core rules: the same stratagem only once per phase; a unit only targeted by one stratagem per phase
     if (samePhase(st.used?.[me]?.[key])) return toast(`${s.name} was already used this phase`);
@@ -746,21 +761,26 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     if (/^COMMAND RE-?ROLL$/i.test(s.name)) return toast('Use ↻ Command Re-roll on the dice screen when you roll');
     const p = stratParts(s.desc);
     if (revivesModel(p.effect)) return reviveModel(s, cost, ctx.ev);
-    const tg = stratTargets(p.target);
+    const tg = stratTargets(p.target), fromRes = inReserveText(p.target);
+    if (fromRes && !tg.friendly) tg.friendly = [];
     let friendly = null, enemy = null;
-    if (tg.friendly) { friendly = preset || await pickUnit(me, tg.friendly, `${s.name}: choose your unit`); if (!friendly) return;
+    if (tg.friendly) { friendly = preset || await pickUnit(me, tg.friendly, `${s.name}: choose your unit`, fromRes ? { reserves: true, only: u => canComeBy(s, me, u) } : {}); if (!friendly) return;
       if (isShocked(me, friendly.uid) && !await confirmBox(`${friendly.name} is Battle-shocked, so you can't use stratagems on it. Use it anyway (only if a rule allows it)?`, 'Use anyway')) return; }
     if (tg.enemy) { enemy = ctx.enemy || await pickUnit(opps(), tg.enemy, `${s.name}: choose the enemy unit`); if (!enemy) return; }
     else if (ctx.enemy) enemy = ctx.enemy;
+    cost = stratCost(s, friendly);
+    if (cp(me) < cost) return toast('Not enough CP');
     if (friendly && samePhase(st.targeted?.[me]?.[friendly.uid]) && !await confirmBox(`${friendly.name} was already targeted by one of your stratagems this phase. Use it anyway (only if a rule allows it)?`, 'Use anyway')) return;
     const upd = {
-      [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${key}`]: stamp(),
+      [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${key}`]: stamp(), ...discountUsed(s, friendly),
       ...log(`${st.players[me].name} used ${s.name} (${cost}CP)${friendly ? ' on ' + friendly.name : ''}${enemy ? (friendly ? ' and ' : ' on ') + enemy.name : ''}.`),
       ...effectUpdate(s.name, p.effect, friendly, enemy, effectDuration(p.effect)),
     };
     if (friendly) upd[`targeted/${me}/${friendly.uid}`] = stamp();
     await room.update(upd);
     toast(`${s.name}: −${cost}CP`);
+    if (fromRes && friendly) return arriveSheet(friendly, { by: s.name, text: plainT(p.effect) });
+    if (friendly && putsInReserve(p.effect)) return offerReserve(friendly, s.name, p.effect);
     const action = stratAction(p.effect);
     if (action && friendly && (action.type === 'shoot' || action.type === 'fight')) return actionAttack(friendly, action, s.name, /only that enemy unit|target only that/i.test(p.effect) ? enemy : null);
     if (action && action.type === 'mortal' && friendly) return mortalRoll(friendly, action, s.name, enemy);
@@ -927,13 +947,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
           const count = left[mi][w.name] ?? full;
           const key = `${mi}:${w.name}`;
           const used = (type === 'Melee' ? s.struck : s.fired)?.includes(key);
-          const results = w.profiles.map(p => (count > 0 ? canUse(w, p, { ...ctxBase, shot: used, fought: used, weaponKey: key }) : { ok: false, reason: 'No models left with this weapon' }));
+          const results = w.profiles.map(p => (count > 0 ? canUse(w, enhProfile(u, mi, w, p), { ...ctxBase, shot: used, fought: used, weaponKey: key }) : { ok: false, reason: 'No models left with this weapon' }));
           const ok = results.some(r => r.ok);
           const reason = used ? (type === 'Melee' ? 'Already fought with this weapon this turn' : 'Already fired this turn') : results.find(r => !r.ok)?.reason;
           const fightNow = type === 'Melee' && phase() === 'fight' && st.fight && !st.fight.over;
           return h('button', { class: 'abox' + (ok ? '' : ' off'), onclick: () => (fightNow ? (st.fight.picker === me && canFight(me, u, st.fight.done, st.fight.step) ? (sh.close(), fightPicker()) : toast(st.fight.done?.[me]?.[u.uid] ? 'This unit has already fought this phase' : engagedNow(me, u) ? 'It is not this unit’s turn to fight yet' : 'This unit is not engaged')) : pickProfile(u, w, results, ok ? null : reason, { key, count, isMV, by: mem.length > 1 ? x.name : '' })) },
             h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count, count < full ? h('small', { class: 'of' }, ` of ${full}`) : null)),
             w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · ${p.BS ? p.BS + '+' : 'auto'} · S${p.S} · AP${p.AP} · D${p.D}`, p.kw ? h('div', { class: 'wkw' }, '[' + p.kw.toUpperCase() + ']') : null)),
+            enhLine(u, mi, w),
             ok ? null : h('div', { class: 'why' }, reason));
         }));
       // Firing Deck X (24.14): the transport also shoots with up to X weapons of the models inside
@@ -958,7 +979,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const unitStrats = (armies[me].strats || []).filter(x => mem.some(m => (m.data.stratagems || []).includes(x.id)) || !x.detachmentId);
       const leaderAbilities = mem.slice(1).map(x => [x, x.data.abilities.filter(a => a.type !== 'Core' && a.type !== 'Faction' && a.type !== 'Wargear')]);
       const nowStrats = unitStrats.filter(stratEligible);
-      const usable = mem.flatMap(m => usableAbilities(m.data, m.wargear).map(a => ({ m, a })));
+      const usable = mem.flatMap(m => usableAbilities(enhUse(m), m.wargear).map(a => ({ m, a })));
       clear(sh.body).append(h('div', { class: 'pad' },
         h('div', { class: 'tip' }, h('b', {}, 'TACTICS '), unitTips(u.data, (u.data.leads || []).map(id => (armies[me].units.find(z => z.data.id === id) || {}).name).filter(Boolean))),
         mem.length > 1 ? mem.map(x => [h('div', { class: 'member-title' }, x.name + (x.role !== 'bodyguard' ? ' · ' + x.role : '')), statBoxes(x.data.models[0] || {})]) : statBoxes(u.data.models[0] || {}),
@@ -969,7 +990,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         s.shock ? h('div', { class: 'banner shock' }, h('b', {}, 'BATTLE-SHOCKED'), ' · its Objective Control counts as nothing, you can’t use stratagems on it, it can’t start actions and it can only fall back with a Desperate Escape.') : null,
         alive ? h('div', { class: 'chips' }, h('button', { class: 'chip', onclick: () => shockSheet(u) }, '☠ Battle-shock test'),
           h('button', { class: 'chip' + (s.shock ? ' on' : ''), onclick: () => set({ shock: !s.shock }) }, s.shock ? 'Battle-shocked ✓' : 'Mark Battle-shocked'),
-          canEmbark(u) ? h('button', { class: 'chip', onclick: () => embarkSheet(u, () => sh.close()) }, '▣ Embark') : null) : null,
+          canEmbark(u) ? h('button', { class: 'chip', onclick: () => embarkSheet(u, () => sh.close()) }, '▣ Embark') : null,
+          isFortification(u) ? null : h('button', { class: 'chip', onclick: async () => { if (await confirmBox(`Put ${u.name} in strategic reserves? During the battle this needs a rule that says so.`, 'Put in reserves')) { sh.close(); await toReserve(u); } } }, '▽ Into reserves')) : null,
+        s.arrived ? h('p', { class: 'banner' }, `Arrived from reserves this turn: no other move until the Charge phase. It can shoot${isAircraft(u) ? '' : ' and charge'}.`) : null,
         dist,
         alive ? null : h('div', { class: 'banner' }, 'This unit is destroyed.'),
         h('div', { class: 'ds-sec' }, 'RANGED WEAPONS'), h('div', { class: 'aboxes' }, weaponBoxes('Ranged')),
@@ -1024,6 +1047,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       toast(`${a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()} used`);
       const se = shockEffect(a.desc);
       if (se) await doShock(se, a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), friendly, enemy);
+      if (putsInReserve(a.desc) && friendly) await offerReserve(friendly, cleanName(a.name), a.desc);
       if (a.heals) restoreModels(friendly, a);
     }
     function restoreModels(target, a) {
@@ -1051,15 +1075,82 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     }
   }
 
+  /** What the app does with an enhancement, in one or two lines. */
+  function enhNotes(e) {
+    const txt = b => [b.when === 'attacked' ? 'when attacked' : b.when === 'attacking' ? 'when attacking' : '', modsText(b.mods), ...(b.abilities || []), ...(b.kws || [])].filter(Boolean).join(' ');
+    const list = bonusesOf(e), auto = list.filter(b => !b.cond), ask = list.filter(b => b.cond);
+    return [auto.length ? h('div', { class: 'enh' }, '✓ Counted automatically: ' + auto.map(txt).join(' · ')) : null,
+      ask.length ? h('div', { class: 'enh' }, '? Switch it on in the attack when it applies: ' + ask.map(txt).join(' · ')) : null];
+  }
   function enhancements(u) {
     const mem = membersOf(u);
     return [
-      ...mem.filter(x => x.enhancement).map(x => h('div', { class: 'ab' }, h('b', {}, `★ ${x.enhancement.name} (${x.name}): `), h('span', { html: x.enhancement.desc }))),
+      ...mem.filter(x => x.enhancement).map(x => h('div', { class: 'ab' }, h('b', {}, `★ ${x.enhancement.name} (${x.name}): `), h('span', { html: x.enhancement.desc }),
+        ...enhNotes(x.enhancement))),
       // equipped non-weapon wargear (resurrection orb, icons…) with its rules
       ...mem.flatMap(x => wargearItems(x.data).filter(i => (x.wargear?.[i.name] || 0) > 0)
         .map(i => h('div', { class: 'ab' }, h('b', {}, `⚙ ${i.full}${mem.length > 1 ? ' (' + x.name + ')' : ''}: `), h('span', { html: i.desc })))),
     ];
   }
+
+  const passes = (filter, w) => !filter || (filter === 'melee') === (w.type === 'Melee');
+  /** Enhancement bonuses that count for this attack; the ones with a condition start switched off. */
+  /** Conditions the app can see for itself: true / false, or null = the player decides. */
+  function condNow(cond, R, u) {
+    const s = unitState(R, u.uid), t = cond || '';
+    if (/\bor (?:if|while|you)\b/i.test(t)) return null;
+    if (/\bif [^,]*made a charge move this turn/i.test(t)) return s.move === 'charged';
+    if (/\bif [^,]*disembarked[^,]* this turn/i.test(t)) return !!(s.noCharge || s.setUp) && !s.arrived;
+    if (/\bif [^,]*was set up on the battlefield this turn/i.test(t)) return !!s.setUp;
+    return null;
+  }
+  function enhEffects(unit, t, tRole, ts, w, key) {
+    const mi = /^(\d+):/.exec(key || '')?.[1], out = [];   // which part of the unit is attacking ("fd…" = Firing Deck: nobody of this unit)
+    for (const b of liveBonuses(membersOf(unit), unitState(me, unit.uid))) {
+      if (b.when !== 'attacking' || !passes(b.filter, w) || mi == null || (b.scope === 'model' && b.mi !== +mi)) continue;
+      const now = b.cond ? condNow(b.cond, me, unit) : null;
+      if (now === false) continue;
+      out.push({ id: 'ea' + out.length, side: 'attacker', source: '★ ' + b.name, mods: b.mods, cond: now ? null : b.cond });
+    }
+    const alive = i => ts.models.some(m => (m.m ?? 0) === i && m.w > 0), mem = membersOf(t);
+    for (const b of liveBonuses(mem, ts)) {
+      if (b.when !== 'attacked' || !passes(b.filter, w)) continue;
+      const alone = mem.every((x, i) => i === b.mi || !alive(i));
+      out.push({ id: 'et' + out.length, side: 'target', source: '★ ' + b.name, mods: b.mods, cond: b.cond || (b.scope === 'model' && !alone ? `only for attacks that go into ${b.bearer}` : null) });
+    }
+    return out;
+  }
+  /** The weapon profile with the keywords enhancements always give it ([ASSAULT] decides who may shoot). */
+  function enhProfile(u, mi, w, p) {
+    const kw = liveBonuses(membersOf(u), unitState(me, u.uid)).filter(b => b.when === 'attacking' && !b.cond && b.mods.kw && passes(b.filter, w) && (b.scope === 'unit' || b.mi === mi)).flatMap(b => b.mods.kw);
+    return kw.length ? { ...p, kw: [p.kw, ...kw].filter(Boolean).join(', ') } : p;
+  }
+  const enhLine = (u, mi, w) => {
+    const l = liveBonuses(membersOf(u), unitState(me, u.uid)).filter(b => b.when === 'attacking' && !b.cond && passes(b.filter, w) && (b.scope === 'unit' || b.mi === mi));
+    return l.length ? h('div', { class: 'abox-prof enh' }, l.map(b => `★ ${b.name}: ${modsText(b.mods)}`).join(' · ')) : null;
+  };
+  /** The enhancement as something to activate ("Once per battle, the bearer can use…"), or null. */
+  const enhUse = m => {
+    const use = m.enhancement && activatedText(m.enhancement);
+    return use && !/that use is|for 0 ?CP|increase the CP cost/i.test(use) ? { ...m.data, abilities: [...m.data.abilities, { name: m.enhancement.name, desc: m.enhancement.desc, use, type: 'Enhancement' }] } : m.data;
+  };
+  /** CP cost of a stratagem on this unit (some enhancements make it cheaper). */
+  const discKey = e => 'disc ' + e.name.replace(/[.#$/[\]]/g, '');
+  /** The enhancement in this unit that makes the stratagem cheaper now ("once per battle round" ones only once). */
+  function discountOf(s, u, R) {
+    let best = null;
+    for (const m of u ? membersOf(u) : []) {
+      const e = m.enhancement, off = e ? cpDiscount(e, s.name, +s.cp || 0) : 0;
+      if (!off || (best && best.off >= off)) continue;
+      const t = plainT(e.desc), was = st.used?.[R]?.[discKey(e)];
+      if (was && (/once per battle(?! round)/i.test(t) || (/once per battle round/i.test(t) && was.round === st.turn.round) || (/once per (?:turn|phase)/i.test(t) && was.round === st.turn.round && was.active === st.turn.active))) continue;
+      best = { off, e };
+    }
+    return best;
+  }
+  const stratCost = (s, u, R = me) => (+s.cp || 0) - (discountOf(s, u, R)?.off || 0);
+  const discountUsed = (s, u, R = me) => { const d = discountOf(s, u, R); return d ? { [`used/${R}/${discKey(d.e)}`]: stamp() } : {}; };
+  const cheapest = (s, R) => Math.min(+s.cp || 0, ...unitList(R).filter(u => hasModels(R, u.uid)).map(u => stratCost(s, u, R)));
 
   function targetPicker(unit, w, p, extra) {
     const s = sheet('Select target');
@@ -1085,9 +1176,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       }
       ts = unitState(tRole, t.uid) || ts;
       attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: args => apply({ ...args, targetRole: tRole }), ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
-        effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' }))],
+        effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' })), ...enhEffects(unit, t, tRole, ts, w, extra?.key)],
         rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
-        command: extra?.snap ? null : commandFor(me), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
+        command: extra?.snap ? null : commandFor(me, unit), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
         tagNotes: unitTags(tRole, t.uid).flatMap(tag => membersOf(unit).flatMap(m => m.data.abilities.filter(a => new RegExp('\\b' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')) && !new RegExp('\\bit is ' + tag + '\\b', 'i').test(a.desc.replace(/<[^>]*>/g, ' ')))
           .map(a => `Target is ${tag}: check ${a.name}${membersOf(unit).length > 1 ? ' (' + m.name + ')' : ''} — ${a.desc.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 140)}…`))),
         ...extra });
@@ -1111,7 +1202,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     s.body.append(h('div', { class: 'list' },
       only ? h('p', { class: 'muted pad' }, 'This rule only lets you target this unit.') : melee ? h('p', { class: 'muted pad' }, `Only units engaged with ${unit.name} can be attacked.`) : null,
       owners.flatMap(tRole => [owners.length > 1 ? h('div', { class: 'group-title' }, nameOf(tRole) + ' · ' + (armies[tRole]?.factionName || '')) : null,
-        ...unitList(tRole).filter(t => unitState(tRole, t.uid) && !isInside(tRole, t.uid)).sort((a, b) => open(b, tRole) - open(a, tRole)).map(t => row(t, tRole))])));
+        ...unitList(tRole).filter(t => unitState(tRole, t.uid) && !isOff(tRole, t.uid)).sort((a, b) => open(b, tRole) - open(a, tRole)).map(t => row(t, tRole))])));
   }
 
   async function apply({ unit, weapon, profile, target, newTargetModels, summary, oneShot, key, targetRole }) {
@@ -1154,7 +1245,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const whoseOk = (w, R, active) => w === 'any' || (w === 'own') === (active === R);
   const phasesOk = (phases, R, ev) => !phases.length || phases.some(p => (p.phase === (ev.phase || phase()) || p.phase === '*') && whoseOk(p.whose, R, ev.active || st.turn.active));
   /** Alive and on the table (units inside a transport are not on the battlefield). */
-  const aliveIn = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0) && !unitState(R, uid).in;
+  const aliveIn = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0) && !isOff(R, uid);
   const findUnit = (R, uid) => unitList(R).find(u => u.uid === uid);
   const isCharModel = (u, m) => (membersOf(u)[m.m ?? 0]?.data.keywords || []).some(k => /^character$/i.test(k));
   const ACTIVE_VERB = /\b(you can|can use|select (one|up to)|roll (one|a|\w+) D6|heals?|activates?|resurrect|gains? \d+ ?CP|must)\b/i;
@@ -1180,11 +1271,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         const mAlive = s.models.some(x => (x.m ?? 0) === mi && x.w > 0);
         const list = [...m.data.abilities, ...(m.enhancement ? [{ name: m.enhancement.name, desc: m.enhancement.desc, type: 'Enhancement' }] : [])];
         for (const a of list) {
-          if (s.in && a.type !== 'Faction') continue;   // embarked: nothing to measure from
+          if ((s.in || s.res) && a.type !== 'Faction') continue;   // embarked: nothing to measure from
           if (a.type === 'Core' || !a.desc || /^one shot$/i.test(a.name)) continue;
           if (a.type === 'Wargear' && !((m.wargear || {})[cleanName(a.name)] > 0)) continue;
           const heal = healDice(a.desc);
-          if (heal && s.in) continue;
+          if (heal && (s.in || s.res)) continue;
           if (heal) { const k = u.uid + '|' + a.name; if (perUnit.has(k)) continue; perUnit.add(k); }
           else if (a.type === 'Faction') { if (armyWide.has(a.name)) continue; armyWide.add(a.name); }
           else if (!mAlive) continue;
@@ -1201,10 +1292,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return tOk && pOk;
   }
   function roleStratBlocked(s, R, ev) {
-    if (cp(R) < (+s.cp || 0)) return 'Not enough CP';
+    if (cp(R) < cheapest(s, R)) return 'Not enough CP';
     if (st.turn.round === 1 && /cannot use this stratagem (during|in) the first battle round/i.test(stratParts(s.desc).restrictions)) return 'Not in the first battle round';
     if (ev.kind !== 'phase' && samePhase(st.used?.[R]?.[s.name])) return 'Used this phase';
     if (st.used?.[R]?.[s.name] && ONCE_BATTLE.test(plainT(s.desc))) return 'Used this battle';
+    if (inReserveText(stratParts(s.desc).target)) return unitList(R).some(u => canComeBy(s, R, u)) ? '' : 'No eligible unit in reserves';
     const tg = stratTargets(stratParts(s.desc).target);
     if (tg.friendly && tg.friendly.length) {
       // when the stratagem targets the unit involved (selected to fight, ends a charge…), that unit must fit
@@ -1230,9 +1322,10 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const own = ev.role === R;
     const active = ev.active || st.turn.active, ph = ev.phase || phase();
     const fits = t => {
-      if (ev.kind === 'phase') return t.kind === 'phase' && (t.phase === ph || t.phase === '*') && whoseOk(t.whose, R, active) && (t.at === ev.at || (t.at === 'during' && ev.at === 'start'));
+      if (ev.kind === 'phase') return t.kind === 'phase' && (t.phase === ph || t.phase === '*') && whoseOk(t.whose, R, active) && (t.at === ev.at || (t.at === 'during' && ev.at === 'start')) && (!t.round || active === st.turn.first);
       if (ev.kind === 'destroyed') return own ? t.kind === 'destroyedOwn' && (t.model ? !!(ev.models || []).length : !!ev.gone) : ev.by?.role === R && !!ev.gone && t.kind === 'destroysEnemy';
       if (ev.kind === 'targeted') return R === ev.targetRole && t.kind === 'targeted';
+      if (ev.move === 'arrived') return t.kind === 'arrive' && (t.who === 'own') === own && (!t.deep || !!ev.deep);
       return t.kind === ev.kind && ev.move !== 'disembarked' && (t.who === 'own') === own;
     };
     // the unit of R's that the event is about (for rules that say "this unit")
@@ -1241,8 +1334,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const { u, m, a } = src;
       const text = plainT(a.desc);
       const trs = trigOf('a:' + a.name + ':' + a.desc.length, a.desc).filter(t => fits(t) && (t.kind === 'phase' || phasesOk(t.phases, R, ev)));
-      let hit = trs.length > 0, viaAura = false;
-      if (hit && trs.every(t => t.kind === 'phase')) {
+      // "when the bearer is destroyed": only for the model that carries the rule
+      const died = ev.kind === 'destroyed' && own && m && !(comesBack(a.desc) && unitState(R, u.uid)?.usedAb?.[m.uid + ':' + a.name]) && trigOf('a:' + a.name + ':' + a.desc.length, a.desc).some(t => t.kind === 'bearerDestroyed')
+        && (ev.models || []).some(x => x.uid === u.uid && (unitState(R, u.uid).models[x.i]?.m ?? 0) === membersOf(u).indexOf(m));
+      let hit = trs.length > 0 || died, viaAura = false;
+      if (hit && !died && trs.every(t => t.kind === 'phase')) {
         if (trs.every(t => t.phase === '*') && !src.heal) hit = false;
         if (trs.every(t => t.at === 'during') && !src.heal && (!ACTIVE_VERB.test(text) || PASSIVE.test(text))) hit = false;
       }
@@ -1253,7 +1349,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       // auras: a unit that just moved or charged may now be in (or out of) range
       const aura = auraOf(a);
       if (!hit && aura && u && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own && !shockEffect(a.desc) && auraFits(text, findUnit(ev.role, ev.uid)) && (!isContagion(a.name) || hasContagion(R))) { hit = true; viaAura = true; }
-      if (hit) out.push({ kind: src.heal ? 'heal' : 'ability', name: a.name, src: isContagion(a.name) ? null : u?.uid || null, member: isContagion(a.name) ? 'Army rule' : m?.name || (src.armyWide ? 'Army rule' : 'Detachment rule'), memberUid: m?.uid || null, text: a.desc, aura: aura?.side || null, viaAura, once, heal: src.heal || null });
+      if (hit) out.push({ kind: src.heal ? 'heal' : 'ability', name: a.name, src: isContagion(a.name) ? null : u?.uid || null, member: isContagion(a.name) ? 'Army rule' : m?.name || (src.armyWide ? 'Army rule' : 'Detachment rule'), memberUid: m?.uid || null, text: a.desc, aura: aura?.side || null, viaAura, when: died ? 'bearerDestroyed' : null, once, heal: src.heal || null });
     }
     for (const s of armies[R]?.strats || []) {
       if (/^(COMMAND RE-?ROLL|INSANE BRAVERY)$/i.test(s.name)) continue;
@@ -1264,7 +1360,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         const okM = (ev.models || []).some(x => { const u = findUnit(R, x.uid), m = unitState(R, x.uid)?.models[x.i]; return u && m && (!kw || matchesKeywords(membersOf(u)[m.m ?? 0].data, [kw])) && !st.revived?.[R]?.[x.uid + '_' + x.i]; });
         if (!okM) continue;
       }
-      out.push({ kind: 'strat', name: s.name, stratId: s.id || s.name, text: s.desc, cp: +s.cp || 0, src: null, member: s.detachment || 'Core stratagem' });
+      out.push({ kind: 'strat', name: s.name, stratId: s.id || s.name, text: s.desc, cp: cheapest(s, R), src: null, member: s.detachment || 'Core stratagem' });
     }
     return out;
   }
@@ -1273,7 +1369,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const who = r => (r === R ? 'Your' : nameOf(r) + "'s");
     switch (ev.kind) {
       case 'phase': return `${ev.at === 'start' ? 'Start' : 'End'} of ${ev.active === R ? 'your' : nameOf(ev.active) + "'s"} ${PNAME[ev.phase]} phase`;
-      case 'move': return `${who(ev.role)} ${ev.name} ${ev.move === 'advanced' ? 'advanced' : ev.move === 'fellback' ? 'fell back' : ev.move === 'disembarked' ? 'disembarked' : 'made a Normal move'}`;
+      case 'move': return `${who(ev.role)} ${ev.name} ${ev.move === 'advanced' ? 'advanced' : ev.move === 'fellback' ? 'fell back' : ev.move === 'disembarked' ? 'disembarked' : ev.move === 'arrived' ? 'arrived from reserves' : 'made a Normal move'}`;
       case 'chargeDeclare': return `${who(ev.role)} ${ev.name} declared a charge against ${ev.targetName}`;
       case 'charge': return `${who(ev.role)} ${ev.name} made a charge move and is engaged with ${ev.targetName}`;
       case 'targeted': return `${who(ev.role)} ${ev.name} targets ${ev.targetRole === R ? 'your ' : ''}${ev.targetName}`;
@@ -1302,7 +1398,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const pruneAllPrompts = () => Object.fromEntries(roles().flatMap(r => Object.keys(st.prompts?.[r] || {}).map(id => [`prompts/${r}/${id}`, null])));
   const myPrompts = () => Object.entries(st?.prompts?.[me] || {});
   const unitPrompts = u => myPrompts().filter(([, p]) => p.src && (p.src === u.uid || membersOf(u).some(x => x.uid === p.src)));
-  const armyPrompts = () => myPrompts().filter(([, p]) => !p.src || !unitList(me).some(u => !isInside(me, u.uid) && (u.uid === p.src || membersOf(u).some(x => x.uid === p.src))));
+  const armyPrompts = () => myPrompts().filter(([, p]) => !p.src || !unitList(me).some(u => !isOff(me, u.uid) && (u.uid === p.src || membersOf(u).some(x => x.uid === p.src))));
   const endPrompts = () => roles().flatMap(r => Object.values(st.prompts?.[r] || {}).filter(p => p.endOf));
 
   // New prompts for this phone. Rules set off by a unit (it moved, charged, was hit…) pop up one after
@@ -1377,8 +1473,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const end = v => { if (!done) { done = true; res(v); } };
       const s = sheet(cleanName(p.name), { onClose: () => end('closed') });
       const sp = p.kind === 'strat' ? stratParts(p.text) : null;
-      const conds = p.kind === 'heal' ? [] : conditionsOf(sp ? `${sp.when}. ${sp.target}` : p.text);
-      const range = p.kind === 'heal' ? null : promptRange(p), cont = isContagion(p.name);
+      const conds = p.kind === 'heal' || p.when === 'bearerDestroyed' ? [] : conditionsOf(sp ? `${sp.when}. ${sp.target}` : p.text);
+      const range = p.kind === 'heal' || p.when === 'bearerDestroyed' ? null : promptRange(p), cont = isContagion(p.name);
       const does = p.kind === 'ability' ? ruleSummary(p) : '';
       const no = async () => { done = true; s.close(); res('no'); await clearIt(); if (p.aura) dropAura(p, p.ev); };
       const yes = async () => { done = true; s.close(); await clearIt(); await resolveCandidate(p, p.ev); res('yes'); };
@@ -1491,6 +1587,17 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const text = plainT(c.text);
     const action = c.viaAura ? null : stratAction(text);
     if (action?.type === 'mortal' && u) return mortalRoll(u, action, cleanName(c.name), enemy);
+    const back = c.when === 'bearerDestroyed' || (c.memberUid && comesBack(c.text) && !hasMember(u, c.memberUid)) ? comesBack(c.text) : null;
+    if (back && u) return comeBackSheet(u, c, back);
+    if (u && putsInReserve(text) && aliveIn(me, u.uid)) return toReserve(u, cleanName(c.name), text);
+    if (!u && putsInReserve(text)) {   // army rules such as Hyperphasing: choose the units one by one
+      for (let n = 0; n < 6; n++) {
+        const t = await pickUnit(me, null, `${cleanName(c.name)}: choose ${n ? 'another' : 'a'} unit (close when done)`, { only: x => !isFortification(x) });
+        if (!t) return;
+        await toReserve(t, cleanName(c.name), text);
+      }
+      return;
+    }
     if (action && (action.type === 'shoot' || action.type === 'fight') && u) return actionAttack(u, action, cleanName(c.name), /only that enemy unit|target only/i.test(text) ? enemy : null);
     return applyRule(c, ev, u);
   }
@@ -1539,27 +1646,34 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     });
     if (!pick) return;
     if (cp(me) < cost) return toast('Not enough CP');
+    const half = Math.ceil(pick.m.W / 2);
+    await bringBack(pick, half, `${st.players[me].name} used ${s.name} (${cost}CP): ${pick.m.name} returns as a new unit of 1 model with ${half} wounds (set up at the end of the phase, unengaged).`,
+      { [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${s.name}`]: stamp() });
+  }
+  /** A destroyed model comes back as its own unit with w wounds. pick = { u, m, i } (unit, model, index). */
+  async function bringBack(pick, w, text, more = {}, usedRule = '') {
     const member = membersOf(pick.u)[pick.m.m ?? 0];
     const nu = member.uid + 'r' + Date.now().toString(36);
-    const half = Math.ceil(pick.m.W / 2);
     const one = { uid: nu, name: member.name, role: 'bodyguard', size: 1, wargear: member.wargear || {}, enhancement: member.enhancement || null, data: member.data, warlord: !!member.warlord, photo: member.photo || null };
     const pu = { uid: nu, name: member.name, size: 1, wargear: one.wargear, enhancement: one.enhancement, data: member.data, members: [one], revived: true };
     const cur = unitState(me, pick.u.uid);
+    const used = Object.fromEntries(Object.entries(cur.usedAb || {}).filter(([k]) => k.startsWith(member.uid + ':')).map(([k, v]) => [nu + k.slice(member.uid.length), v]));   // once per battle stays used
+    if (usedRule) used[nu + ':' + usedRule] = stamp();   // "the first time the bearer is destroyed"
     await room.update({
-      [`players/${me}/cp`]: cp(me) - cost, [`used/${me}/${s.name}`]: stamp(),
+      ...more,
       [`players/${me}/extra/${nu}`]: JSON.stringify(tidy(pu)),
       ...putUnit(me, pick.u.uid, { ...cur, models: cur.models.map((m, i) => (i === pick.i ? { ...m, gone: true } : m)) }),
-      ...putUnit(me, nu, { models: [{ name: pick.m.name, W: pick.m.W, w: half, m: 0, char: false }], move: 'stationary', engaged: false, engagedWith: [], fired: [], struck: [], oneShot: [] }),
+      ...putUnit(me, nu, { models: [{ name: pick.m.name, W: pick.m.W, w, m: 0, char: false }], move: 'stationary', engaged: false, engagedWith: [], fired: [], struck: [], oneShot: [], usedAb: used }),
       [`revived/${me}/${pick.u.uid}_${pick.i}`]: true,
-      ...log(`${st.players[me].name} used ${s.name} (${cost}CP): ${pick.m.name} returns as a new unit of 1 model with ${half} wounds (set up at the end of the phase, unengaged).`),
+      ...log(text),
     });
-    toast(`${pick.m.name} returns with ${half}W`);
+    toast(`${pick.m.name} returns with ${w}W`);
   }
 
   // ======== battle-shock (core rules 01.07, 08.03) ================================================
   const isShocked = (R, uid) => !!unitState(R, uid)?.shock;
   const statusSum = (R, uid, key) => liveEffects().reduce((t, [, e]) => t + (e.items || []).reduce((a, it) => a + (it.role === R && it.uid === uid ? it.mods?.[key] || 0 : 0), 0), 0);
-  const ldNeed = u => Math.min(12, unitLeadership(u, unitState(me, u.uid)) - statusSum(me, u.uid, 'ld'));
+  const ldNeed = u => Math.min(12, unitLeadership(u, unitState(me, u.uid)) - statusSum(me, u.uid, 'ld') - liveBonuses(membersOf(u), unitState(me, u.uid)).filter(b => b.when === 'stat' && b.scope === 'unit' && !b.cond).reduce((t, b) => t + (b.mods.ld || 0), 0));
   /** Units of the active player that must test in the Battle-shock step and haven't yet. */
   const shockPending = () => (st?.status === 'playing' && phase() === 'command' && myTurn()
     ? unitList(me).filter(u => aliveIn(me, u.uid) && !st.turn.shocked?.[u.uid] && (isShocked(me, u.uid) || atHalfStrength(unitState(me, u.uid).models))) : []);
@@ -1699,22 +1813,31 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   // ======== transports (core rules 18): loading, embarking, disembarking ==========================
   const hasModels = (R, uid) => (unitState(R, uid)?.models || []).some(m => m.w > 0);
   const isInside = (R, uid) => !!unitState(R, uid)?.in;
+  /** Not on the battlefield: inside a transport or in strategic reserves. */
+  const isOff = (R, uid) => { const s = unitState(R, uid); return !!(s?.in || s?.res); };
   const cargoOf = (R, uid) => unitList(R).filter(u => unitState(R, u.uid)?.in === uid && hasModels(R, u.uid));
   const cargoItem = (R, u) => ({ unit: u, counts: membersOf(u).map((x, i) => unitState(R, u.uid).models.filter(m => (m.m ?? 0) === i && m.w > 0).length) });
   const modelsIn = (R, u) => unitState(R, u.uid).models.filter(m => m.w > 0).length;
   const transportsOf = R => unitList(R).filter(u => hasModels(R, u.uid) && transportInfo(u.data));
+  const transportsHere = R => transportsOf(R).filter(u => !isOff(R, u.uid));
   const roomText = (t, cargo) => { const i = transportInfo(t.data), p = packing(i, cargo); return `${p ? p.used : '?'}/${p ? p.total : i.total}`; };
-  /** Battle round 1: does this player still have to say who starts inside their transports? */
+  /** Battle round 1: does this player still have to say who starts inside transports and in reserves? */
   const needsLoad = R => st?.status === 'playing' && st.turn.round === 1 && !st.players?.[R]?.choices?.loaded
-    && transportsOf(R).some(t => isDedicated(t.data) || unitList(R).some(u => canCarry(transportInfo(t.data), u)));
+    && unitList(R).length > 0;
   let loadAsked = false;
   function loadSheet() {
-    const s = sheet('Load your transports', { full: true, onClose: () => setTimeout(tick, 200) });
+    const s = sheet('Before the battle', { full: true, onClose: () => setTimeout(tick, 200) });
     const ts = transportsOf(me), where = new Map(unitList(me).map(u => [u.uid, unitState(me, u.uid)?.in || null]));
+    const must = new Map(unitList(me).map(u => [u.uid, mustReserve(u)]));
+    const resv = new Set(unitList(me).filter(u => must.get(u.uid) || unitState(me, u.uid)?.res).map(u => u.uid));
+    const limit = armies[me].limit || 2000, half = Math.floor(limit / 2);
+    const cost = u => (reserveRules(u).free ? 0 : ptsOf(u) + riders(u).reduce((t, x) => t + ptsOf(x), 0));
+    const total = () => unitList(me).filter(u => resv.has(u.uid)).reduce((t, u) => t + cost(u), 0);
     const riders = t => unitList(me).filter(u => where.get(u.uid) === t.uid && hasModels(me, u.uid));
     const draw = () => {
       clear(s.body).append(h('div', { class: 'pad' },
-        h('p', { class: 'muted' }, 'Tick the units that start the battle inside. They stay hidden on both phones until they disembark; tap the vehicle to see them.'),
+        ts.length ? [h('div', { class: 'ds-sec' }, 'TRANSPORTS'),
+        h('p', { class: 'muted' }, 'Tick the units that start the battle inside. They don’t show on either phone until they disembark; tap the vehicle to see them.')] : null,
         ts.map(t => {
           const info = transportInfo(t.data), inside = riders(t);
           const can = unitList(me).filter(u => hasModels(me, u.uid) && canCarry(info, u));
@@ -1724,24 +1847,38 @@ async function gameScreen(code, role, { shell, setCleanup }) {
               const on = where.get(u.uid) === t.uid, elsewhere = !on && where.get(u.uid) && ts.find(x => x.uid === where.get(u.uid));
               const no = on ? '' : elsewhere ? `Inside ${elsewhere.name}` : packing(info, [...inside, u].map(x => cargoItem(me, x))) ? '' : 'Not enough room';
               return h('label', { class: 'list-item check' + (no ? ' out' : on ? ' hot' : '') },
-                h('input', { type: 'checkbox', checked: on, disabled: no ? true : null, onchange: e => { where.set(u.uid, e.target.checked ? t.uid : null); draw(); } }),
+                h('input', { type: 'checkbox', checked: on, disabled: no ? true : null, onchange: e => { where.set(u.uid, e.target.checked ? t.uid : null); if (e.target.checked) resv.delete(u.uid); draw(); } }),
                 h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name), h('small', { class: no ? 'why' : '' }, no || `${modelsIn(me, u)} model${modelsIn(me, u) > 1 ? 's' : ''}`)));
             })) : h('p', { class: 'muted' }, 'None of your units can ride in it.'),
             isDedicated(t.data) && !inside.length ? h('p', { class: 'banner' }, 'Dedicated Transport: if nobody starts inside, it counts as destroyed.') : null);
         }),
+        h('div', { class: 'ds-sec' }, 'STRATEGIC RESERVES'),
+        h('p', { class: 'muted' }, 'Tick the units that stay off the battlefield. From battle round 2 they can arrive in your Movement phase. Units that have not arrived by the end of battle round 3 are destroyed.'),
+        h('div', { class: 'load-box' },
+          h('div', { class: 'load-head' }, h('b', {}, 'Points in reserve'), h('span', { class: 'cnt' + (total() > half ? ' why' : '') }, `${total()}/${half}`)),
+          h('div', { class: 'list' }, unitList(me).filter(u => hasModels(me, u.uid) && !where.get(u.uid) && !isFortification(u)).map(u => {
+            const on = resv.has(u.uid), forced = must.get(u.uid), c = cost(u), n = riders(u).length;
+            const no = !on && total() + c > half ? 'Over the 50% limit' : '';
+            return h('label', { class: 'list-item check' + (no ? ' out' : on ? ' hot' : '') },
+              h('input', { type: 'checkbox', checked: on, disabled: no || forced ? true : null, onchange: e => { e.target.checked ? resv.add(u.uid) : resv.delete(u.uid); draw(); } }),
+              h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name), h('small', { class: no ? 'why' : '' }, no || [`${c} pts${n ? ` with ${n} unit${n > 1 ? 's' : ''} inside` : ''}`, forced, hasDeep(me, u) ? 'Deep Strike' : ''].filter(Boolean).join(' · '))));
+          }))),
         h('button', { class: 'btn big', style: { marginTop: '10px' }, onclick: save }, 'Ready')));
     };
     const save = async () => {
+      if (total() > half && unitList(me).some(u => resv.has(u.uid) && !must.get(u.uid))) return toast(`Reserves can’t be worth more than ${half} points (50%)`, 3500);
       const empty = ts.filter(t => isDedicated(t.data) && !riders(t).length);
       if (empty.length && !await confirmBox(`${empty.map(t => t.name).join(', ')}: nobody starts inside. By the core rules an empty Dedicated Transport is destroyed before the battle. Continue?`, 'Continue')) return;
       const upd = { [`players/${me}/choices/loaded`]: true };
       for (const u of unitList(me)) {
         const cur = unitState(me, u.uid), to = where.get(u.uid) || undefined;
-        if (cur && (cur.in || undefined) !== to) Object.assign(upd, putUnit(me, u.uid, { ...cur, in: to }));
+        const r = resv.has(u.uid) && !to ? { start: true } : undefined;
+        if (cur && ((cur.in || undefined) !== to || !!cur.res !== !!r)) Object.assign(upd, putUnit(me, u.uid, { ...cur, in: to, res: r }));
       }
       for (const t of empty) { const cur = unitState(me, t.uid); Object.assign(upd, putUnit(me, t.uid, { ...cur, models: cur.models.map(m => ({ ...m, w: 0 })) })); }
+      const kept = unitList(me).filter(u => resv.has(u.uid) && hasModels(me, u.uid)).map(u => u.name).join(', ');
       const txt = ts.filter(t => riders(t).length).map(t => `${riders(t).map(u => u.name).join(', ')} in ${t.name}`).join('; ');
-      await room.update({ ...upd, ...log(`${nameOf(me)} loaded their transports: ${txt || 'nobody inside'}.${empty.length ? ` Empty Dedicated Transport destroyed: ${empty.map(t => t.name).join(', ')}.` : ''}`) });
+      await room.update({ ...upd, ...log(`${nameOf(me)} is ready.${txt ? ` In transports: ${txt}.` : ''}${kept ? ` In reserves: ${kept}.` : ''}${empty.length ? ` Empty Dedicated Transport destroyed: ${empty.map(t => t.name).join(', ')}.` : ''}`) });
       s.close();
     };
     draw();
@@ -1771,7 +1908,9 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     const ts = unitState(me, t.uid), us = unitState(me, u.uid), sp = specialDisembark(t.data);
     const deep = membersOf(u).every(m => m.data.abilities.some(a => /^deep strike$/i.test(a.name)));
     let list = [], why = '';
-    if (!myTurn() || phase() !== 'movement') why = 'Units can only disembark in your Movement phase.';
+    if (ts.res) why = `${t.name} is still in reserves.`;
+    else if (ts.arrived) list = reserveRules(t).assault ? ['assault', 'rapid'] : ['rapid'];
+    else if (!myTurn() || phase() !== 'movement') why = 'Units can only disembark in your Movement phase.';
     else if (samePhase(us.embarkedAt)) why = 'It got in this phase, so it can’t get out yet.';
     else if (ts.move === 'fellback') why = `${t.name} fell back this phase, so nobody can disembark.`;
     else if (ts.move === 'advanced') { if (sp.advanced) list = ['shock']; else why = `${t.name} advanced this phase, so nobody can disembark.`; }
@@ -1787,10 +1926,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       k === 'assault' && sp.moved ? h('div', { class: 'abox-prof' }, sp.moved.name) : k === 'shock' && sp.advanced ? h('div', { class: 'abox-prof' }, sp.advanced.name + (sp.advanced.cost ? ` · costs ${sp.advanced.cost}` : '')) : null);
     s.body.append(h('div', { class: 'pad' },
       h('div', { class: 'def-from' }, h('b', {}, u.name), ' gets out of ', h('b', {}, t.name)),
+      ts.arrived ? h('p', { class: 'banner' }, `${t.name} arrived from reserves this turn: set this unit up more than 8" from every enemy unit too${st.turn.round < 3 && !hasDeep(me, t) ? ', and not in your opponent’s deployment zone' : ''}.`) : null,
       why ? h('p', { class: 'banner' }, why) : h('div', { class: 'aboxes' }, list.map((k, i) => card(k, i === 0))),
       list.includes('combat') && foes.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'COMBAT DISEMBARK: SET UP ENGAGED WITH'), foes.map(f => h('label', { class: 'toggle' },
         h('input', { type: 'checkbox', onchange: e => (e.target.checked ? withFoes.add(f.uid) : withFoes.delete(f.uid)) }), h('span', {}, findUnit(f.role, f.uid)?.name || 'enemy unit')))) : null,
-      h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Other ways out')), h('p', { class: 'muted' }, 'Only if a rule allows it, or the transport arrived from reserves this turn (Rapid).'),
+      h('details', { class: 'det' }, h('summary', {}, h('b', {}, 'Other ways out')), h('p', { class: 'muted' }, 'Only if a rule allows it.'),
         h('div', { class: 'aboxes' }, Object.keys(OUT).filter(k => !list.includes(k)).map(k => card(k, false))))));
   }
   /** Put a unit back on the table. Resolves false if the hazard rolls were closed without rolling. */
@@ -1806,6 +1946,120 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     await room.update({ ...putUnit(me, u.uid, { ...cur, ...patch }), ...extra() });
     toast(`${u.name} disembarked: set up within ${m.dist}"${m.noCharge ? ', no charge this turn' : ''}`, 3500);
     return true;
+  }
+
+  // ======== strategic reserves (core rules 20) ====================================================
+  // state.res = { start: true } (declared before the battle) or { start: false } (put there during it)
+  const inRes = (R, u) => !!unitState(R, u.uid)?.res && hasModels(R, u.uid);
+  const reserveList = R => unitList(R).filter(u => inRes(R, u));
+  const ptsOf = u => membersOf(u).reduce((t, m) => t + (m.pts || 0), 0);
+  /** Deep Strike only works when every model left in the unit has it. */
+  const hasDeep = (R, u) => !!unitState(R, u.uid)?.res?.deep || membersOf(u).every((m, i) => !unitState(R, u.uid)?.models.some(x => (x.m ?? 0) === i && x.w > 0) || m.data.abilities.some(a => /^deep strike$/i.test(a.name)));
+  const canArrive = u => st.turn.round >= 2 || !!unitState(me, u.uid)?.res?.early || reserveRules(u).early;
+  /** Round 3, this player's own turn: units declared before the battle that still have not arrived. */
+  const lateUnits = R => (st.turn.round === 3 && st.turn.active === R && ['command', 'movement'].includes(phase()) ? reserveList(R).filter(u => unitState(R, u.uid).res.start) : []);
+  /** Can this stratagem bring this unit in from reserves (Rapid Ingress…)? */
+  function canComeBy(s, R, u) {
+    const t = stratParts(s.desc).target, kw = stratTargets(t).friendly;
+    return inRes(R, u) && !(isAircraft(u) && /excluding aircraft/i.test(plainT(t))) && (!kw?.length || membersOf(u).some(m => matchesKeywords(m.data, kw)));
+  }
+  const resBtn = R => { const n = armies[R] ? reserveList(R).length : 0; return n ? h('button', { class: 'res-btn' + (lateUnits(R).length ? ' late' : ''), 'aria-label': 'In reserves', onclick: () => reserveSheet(R) }, `▽ Reserve ${n}`) : null; };
+
+  function reserveSheet(R) {
+    const s = sheet(R === me ? 'In reserves' : `In reserves · ${nameOf(R)}`, { full: true, onClose: () => { openSheetRefresh = null; } });
+    const draw = () => {
+      const list = reserveList(R), late = lateUnits(R);
+      clear(s.body).append(h('div', { class: 'pad' },
+        late.length ? h('p', { class: 'banner shock' }, h('b', {}, 'LAST CHANCE'), ' · units declared in reserves before the battle are destroyed if they have not arrived by the end of battle round 3.') : null,
+        list.length ? h('div', { class: 'list' }, list.map(u => {
+          const inside = cargoOf(R, u.uid), now = R === me && canArrive(u) && myTurn() && phase() === 'movement';
+          return h('div', { class: 'list-item inside' + (now ? ' hot' : '') },
+            h('div', { class: 'li-badge' + (R === me ? '' : ' theirs') }, avatar(u.data.name, photoOf(membersOf(u)[0]))),
+            h('div', { class: 'li-main' }, h('b', {}, mk(u), u.name),
+              h('small', {}, [`${modelsIn(R, u)} model${modelsIn(R, u) > 1 ? 's' : ''}`, hasDeep(R, u) ? 'Deep Strike' : '', isAircraft(u) ? 'Aircraft' : '', canArrive(u) ? '' : 'from round 2'].filter(Boolean).join(' · ')),
+              inside.length ? h('small', {}, 'Inside: ' + inside.map(x => x.name).join(', ')) : null),
+            R === me ? h('button', { class: 'btn' + (now ? '' : ' ghost'), onclick: () => arriveSheet(u) }, 'Arrive') : null);
+        })) : h('p', { class: 'muted' }, 'Nobody in reserves.'),
+        R === me && st.turn.round === 1 && phase() === 'command' ? h('button', { class: 'btn ghost', style: { marginTop: '10px' }, onclick: () => { s.close(); loadSheet(); } }, 'Change who starts in reserves') : null));
+    };
+    openSheetRefresh = draw;
+    draw();
+  }
+
+  /** The unit's own rules that change where or when it may arrive. */
+  const arriveRules = u => membersOf(u).flatMap(m => [...m.data.abilities, ...(m.enhancement ? [m.enhancement] : [])]).filter((a, i, l) => a.type !== 'Core' && l.findIndex(x => x.name === a.name) === i
+    && /deep strike|ingress move|(?:strategic )?reserves/i.test(plainT(a.desc)) && /(?:can|must) be set up|set (?:it|this unit) up|current battle round number/i.test(plainT(a.desc)));
+  /** Ingress move (20.04): the placement rules for this unit, then it is on the table. by = the stratagem that allows it. */
+  function arriveSheet(u, { by = '', text = '' } = {}) {
+    const rr = reserveRules(u), round = st.turn.round, deep = hasDeep(me, u) || /deep strike/i.test(text);
+    const why = by ? '' : !myTurn() || phase() !== 'movement' ? 'Units arrive in your own Movement phase.' : !canArrive(u) ? 'Units arrive from battle round 2 onwards.' : '';
+    const s = sheet('Arrive · ' + u.name);
+    const go = how => async () => {
+      if (why && !await confirmBox(`${why} Set it up anyway (only if a rule allows it)?`, 'Set up anyway')) return;
+      s.close();
+      const cur = unitState(me, u.uid), cargo = cargoOf(me, u.uid);
+      await room.update({ ...putUnit(me, u.uid, { ...cur, res: undefined, setUp: true, arrived: stamp(), move: 'stationary', engaged: false, engagedWith: [] }),
+        ...emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: 'arrived', deep: how === 'Deep Strike' || undefined }), ...log(`${u.name} arrived from reserves (${how}${by ? ', ' + by : ''}).`) });
+      toast(`${u.name} is on the battlefield. It can’t move again this phase, but it can shoot${isAircraft(u) ? '' : ' and charge'}.`, 4000);
+      if (!cargo.length && !reserveList(me).length) { document.querySelectorAll('.sheet-wrap').forEach(x => x.remove()); openSheetRefresh = null; }
+      if (cargo.length) { document.querySelectorAll('.sheet-wrap').forEach(x => x.remove()); openSheetRefresh = null; myUnitSheet(findUnit(me, u.uid)); }
+    };
+    const card = (name, tag, lines, main) => h('button', { class: 'abox' + (main ? ' use-box' : ''), onclick: go(name) }, h('div', { class: 'abox-top' }, h('b', {}, name), h('span', { class: 'cnt' }, tag)), lines.map(l => h('div', { class: 'abox-prof' }, '• ' + l)));
+    s.body.append(h('div', { class: 'pad' },
+      why ? h('p', { class: 'banner' }, why) : null,
+      h('p', { class: 'muted' }, 'Set the whole unit up on the table, then tap how it arrived:'),
+      h('div', { class: 'aboxes' },
+        deep ? card('Deep Strike', '> 8" from enemies', ['Anywhere on the battlefield, more than 8" horizontally from every enemy unit.', 'Also inside your opponent’s deployment zone.'], true) : null,
+        card('Table edge', 'within 6"', ['Wholly within 6" of one or more battlefield edges.', 'More than 8" horizontally from every enemy unit.', round < 3 ? 'Not in your opponent’s deployment zone (allowed from battle round 3).' : 'Your opponent’s deployment zone is allowed now.'], !deep)),
+      text ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, by), h('div', { class: 'ab' }, text)) : null,
+      arriveRules(u).map(a => h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, a.name), h('div', { class: 'ab', html: a.desc }))),
+      rr.early ? h('p', { class: 'muted' }, `${rr.name}: this unit may arrive in battle round 1.`) : null,
+      cargoOf(me, u.uid).length ? h('p', { class: 'banner' }, rr.assault ? 'Everyone inside must get out as soon as it has arrived, more than 8" from every enemy unit.' : 'Once it has arrived, the units inside can make a Rapid Disembark, following the same distance limits. They can’t charge this turn.') : null));
+  }
+
+  /** Take a unit off the table into reserves during the battle (it keeps its battle-shock, its auras end). */
+  async function toReserve(u, by = '', text = '') {
+    const t = plainT(text), more = { ...(/deep strike/i.test(t) ? { deep: true } : {}), ...(/your next movement phase|first turn/i.test(t) ? { early: true } : {}) };   // what the rule grants
+    const auras = Object.fromEntries(liveEffects().filter(([, e]) => e.aura && (e.unit === u.uid || e.src === u.uid)).map(([id]) => [`effects/${id}`, null]));
+    await room.update({ ...releaseFoes(u), ...putUnit(me, u.uid, { ...unitState(me, u.uid), res: { start: false, ...more }, setUp: false, arrived: undefined, engaged: false, engagedWith: [] }), ...auras,
+      ...log(`${u.name} went into strategic reserves${by ? ` (${by})` : ''}.`) });
+    toast(`${u.name} is in reserves`);
+  }
+  const offerReserve = async (u, by, text) => { if (await confirmBox(`Put ${u.name} in strategic reserves now?`, 'Put in reserves')) await toReserve(u, by, text); };
+
+  /** End of a turn: opposing Aircraft leave the table (23.01); after rounds 3 and 5 the units left in reserves are destroyed. */
+  function reserveTurnEnd(upd, round, newRound) {
+    const edit = (r, uid, patch) => { const k = `units/${r}/${uid}`; upd[k] = JSON.stringify({ ...(upd[k] ? JSON.parse(upd[k]) : unitState(r, uid)), ...patch }); };
+    const gone = [], left = [];
+    for (const r of roles()) for (const u of unitList(r)) {
+      if (r !== me && isAircraft(u) && aliveIn(r, u.uid)) { edit(r, u.uid, { res: { start: false }, engaged: false, engagedWith: [] }); left.push(u.name); }
+      if (newRound && (round === 4 || round === 6) && inRes(r, u) && (round === 6 || unitState(r, u.uid).res.start)) {
+        for (const x of [u, ...cargoOf(r, u.uid)]) { edit(r, x.uid, { res: undefined, in: undefined, models: unitState(r, x.uid).models.map(m => ({ ...m, w: 0 })) }); gone.push(x.name); }
+      }
+    }
+    if (left.length) Object.assign(upd, log(`Aircraft back in reserves: ${left.join(', ')}.`));
+    if (gone.length) Object.assign(upd, log(`Never arrived from reserves, destroyed: ${gone.join(', ')}.`));
+  }
+
+  // ======== "set the bearer back up" (enhancements, abilities) ====================================
+  const hasMember = (u, uid) => (unitState(me, u.uid)?.models || []).some(m => m.w > 0 && membersOf(u)[m.m ?? 0]?.uid === uid);
+  function comeBackSheet(u, c, back) {
+    const i = (unitState(me, u.uid)?.models || []).findIndex(m => m.w <= 0 && !m.gone && membersOf(u)[m.m ?? 0]?.uid === c.memberUid);
+    if (i < 0) return toast('That model is not destroyed');
+    const m = unitState(me, u.uid).models[i], name = cleanName(c.name);
+    const s = sheet(name), host = h('div');
+    const won = () => {
+      let w = back.wounds === 'full' ? m.W : back.wounds === 'half' ? Math.ceil(m.W / 2) : typeof back.wounds === 'number' ? Math.min(m.W, back.wounds) : 1;
+      const save = async () => { s.close(); await bringBack({ u, m, i }, w, `${name}: ${m.name} is back with ${w} wound${w > 1 ? 's' : ''} (set up at the end of the phase, unengaged).`, {}, c.name); };
+      if (!/^d\d$/.test(String(back.wounds))) return save();
+      clear(host).append(h('p', {}, `Roll a ${back.wounds.toUpperCase()}: that is how many wounds ${m.name} has left.`), stepper(w, { min: 1, max: Math.min(m.W, +back.wounds[1]), onChange: v => { w = v; } }), h('button', { class: 'btn big', onclick: save }, 'Bring it back'));
+    };
+    const lost = async () => { s.close(); await room.update(log(`${name}: the roll failed, ${m.name} stays destroyed.`)); };
+    s.body.append(h('div', { class: 'pad' }, h('div', { class: 'ab', html: c.text }), host));
+    if (back.test) host.append(h('p', {}, `Take a Leadership test for ${m.name} (2D6).`), h('div', { class: 'row gap' }, h('button', { class: 'btn ghost grow', onclick: lost }, 'Failed'), h('button', { class: 'btn grow', onclick: won }, 'Passed')));
+    else { host.append(h('div', { class: 'roll-call' }, h('span', {}, 'Roll one D6 · back on '), h('span', { class: 'big-n' }, back.need + '+')));
+      const dice = h('div'); host.append(dice);
+      rollEntry(dice, { n: 1, all: true, success: f => f >= back.need, label: f => (f >= back.need ? 'back!' : 'no'), command: commandFor(me), tally: () => '', confirm: () => 'Done' }).then(k => (k.some((n, f) => n && f >= back.need) ? won() : lost())); }
   }
 
   // A destroyed transport: everyone inside makes an emergency disembark (18.05) before it is removed.
@@ -1846,13 +2100,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     }
     return upd;
   }
-  const canEmbark = u => !u.data.transport && transportsOf(me).some(t => canCarry(transportInfo(t.data), u));
+  const canEmbark = u => !u.data.transport && transportsHere(me).some(t => canCarry(transportInfo(t.data), u));
   function embarkSheet(u, closeParent) {
     const cur = unitState(me, u.uid);
     const why = !myTurn() || phase() !== 'movement' ? 'Units embark in your Movement phase' : cur.setUp ? 'It was set up on the table this turn' : !['moved', 'advanced', 'fellback'].includes(cur.move) ? 'It must make a Normal, Advance or Fall Back move first' : '';
     const s = sheet('Embark · ' + u.name);
     s.body.append(h('div', { class: 'pad' }, h('p', { class: 'muted' }, 'Every model must be within 3" of the transport after its move.'), why ? h('p', { class: 'banner' }, why + '.') : null,
-      h('div', { class: 'list' }, transportsOf(me).filter(t => canCarry(transportInfo(t.data), u)).map(t => {
+      h('div', { class: 'list' }, transportsHere(me).filter(t => canCarry(transportInfo(t.data), u)).map(t => {
         const inside = cargoOf(me, t.uid).map(x => cargoItem(me, x)), fits = packing(transportInfo(t.data), [...inside, cargoItem(me, u)]);
         return h('button', { class: 'list-item' + (fits ? '' : ' out'), disabled: fits ? null : true, onclick: async () => {
           if (why && !await confirmBox(`${why}. Embark anyway (only if a rule allows it)?`, 'Embark anyway')) return;
@@ -2023,6 +2277,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   async function setMove(u, k) {
     const s = unitState(me, u.uid);
     if (k === 'fellback' && s.engaged) return fallbackSheet(u, null);
+    if (s.arrived && phase() === 'movement' && ['moved', 'advanced'].includes(k) && !await confirmBox(`${u.name} arrived from reserves this turn, so it can’t move again. Move anyway (only if a rule allows it)?`, 'Move anyway')) return;
     const ev = ['moved', 'advanced', 'fellback'].includes(k) && s.move !== k ? emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: k }) : {};
     await room.update({ ...putUnit(me, u.uid, { ...s, move: k }), ...ev });
   }
@@ -2199,7 +2454,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   let advancing = false;
   async function closePhase(then) {
     const ld = roles().filter(needsLoad);
-    if (ld.length && !await confirmBox(`${ld.map(r => (r === me ? 'You are' : nameOf(r) + ' is')).join(' and ')} not done loading transports. Move on anyway?`, 'Move on')) return;
+    if (ld.length && !await confirmBox(`${ld.map(r => (r === me ? 'You are' : nameOf(r) + ' is')).join(' and ')} not done setting up transports and reserves. Move on anyway?`, 'Move on')) return;
+    if (phase() === 'movement' && lateUnits(me).length && !await confirmBox(`${lateUnits(me).map(u => u.name).join(', ')} still in reserves. Units that have not arrived by the end of battle round 3 are destroyed, and this is your last Movement phase before that. Move on anyway?`, 'Move on')) return;
     if (shockPending().length) return shockStepSheet(() => closePhase(then));
     const upd = emitPrompts({ kind: 'phase', at: 'end', phase: phase(), active: me }, { endOf: true });
     if (!Object.keys(upd).length) return then === 'end' ? finishTurn() : advancePhase();

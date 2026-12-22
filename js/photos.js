@@ -10,16 +10,21 @@ let dbp = null;
 const db = () => dbp || (dbp = new Promise((res, rej) => {
   const r = indexedDB.open('wh40k-photos', 1);
   r.onupgradeneeded = () => r.result.createObjectStore('photos');
-  r.onsuccess = () => res(r.result);
-  r.onerror = () => rej(r.error);
+  // iPhones drop the connection when the app sleeps for long: open it again next time
+  r.onsuccess = () => { r.result.onclose = () => { dbp = null; }; r.result.onversionchange = () => { r.result.close(); dbp = null; }; res(r.result); };
+  r.onerror = () => { dbp = null; rej(r.error); };
 }));
-const tx = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('photos', mode); fn(t.objectStore('photos')); t.oncomplete = res; t.onerror = () => rej(t.error); }); };
+const run = async (mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction('photos', mode); fn(t.objectStore('photos')); t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error); }); };
+const tx = (mode, fn) => run(mode, fn).catch(() => { dbp = null; return run(mode, fn); });   // once more on a fresh connection
+/** Ask the browser never to clear this app's storage by itself. */
+const keepStorage = () => { try { navigator.storage?.persist?.().catch(() => {}); } catch { /* not supported */ } };
 
 /** Load every stored photo into memory; call once before the first screen is drawn. */
 export async function loadPhotos() {
   try {
     await tx('readonly', st => { const r = st.openCursor(); r.onsuccess = () => { const c = r.result; if (!c) return; cache.set(c.key, c.value.data); if (c.value.own) own.add(c.key); c.continue(); }; });
     const old = JSON.parse(localStorage.getItem(OLD_KEY) || 'null');   // photos saved by the earlier version
+    if (cache.size) keepStorage();
     if (old) { for (const [id, d] of Object.entries(old)) if (!cache.has(id)) setPhoto(id, d); localStorage.removeItem(OLD_KEY); }
   } catch (e) { console.warn('Photos unavailable', e); }
 }
@@ -33,8 +38,20 @@ export function setPhoto(id, dataUrl, { fromPC = false } = {}) {
 
 // Default address printed by tools/share-photos.py on the home PC; editable if the PC's address changes.
 const DEFAULT_PC = 'http://192.168.0.12:8791';
-/** True once this phone has downloaded the photos (the Download button then disappears). */
-export const photosDownloaded = () => !!getPrefs().photosImported;
+const FULL = 100;   // more than anyone adds by hand: the download has been done
+/**
+ * True while this phone has the photos (the Download button then stays away). It looks at the photos
+ * really stored, so it is right after closing and reopening the app, and also if the phone cleared them.
+ */
+export const photosDownloaded = () => cache.size - own.size >= FULL || (!!getPrefs().photosImported && cache.size > 0);
+
+/** Save downloaded photos in one go; resolves once they are really written. Returns [saved, kept]. */
+async function saveMany(items) {
+  const list = items.flatMap(it => it.ids.map(id => [id, it.data])), fresh = list.filter(([id]) => !own.has(id));
+  await tx('readwrite', st => { for (const [id, data] of fresh) st.put({ data, own: false }, id); });
+  for (const [id, data] of fresh) cache.set(id, data);
+  return [fresh.length, list.length - fresh.length];
+}
 
 /**
  * One-tap download from tools/share-photos.py running on the PC (same Wi-Fi).
@@ -49,18 +66,24 @@ export function downloadPhotos(onDone) {
     h('p', { class: 'muted' }, 'Make sure share-photos.py is running on the PC and this phone is on the same Wi-Fi. Check the address it printed:'),
     h('div', { class: 'field' }, h('label', {}, 'PC address'), addr),
     h('button', { class: 'btn big', onclick: () => connect() }, 'Try again'));
-  let saved = 0, skipped = 0, from = '', timer = null, heard = false;
+  let saved = 0, skipped = 0, from = '', timer = null, heard = false, writing = Promise.resolve(), failed = false;
   const fail = msg => { status.textContent = msg; retry.style.display = ''; };
-  const onMsg = e => {
+  const onMsg = async e => {
     if (e.origin !== from) return;
     heard = true; clearTimeout(timer);
     if (e.data?.type === 'wh40k-photos') {
-      for (const it of e.data.items) for (const id of it.ids) { if (own.has(id)) { skipped++; continue; } setPhoto(id, it.data, { fromPC: true }); saved++; }
-      status.textContent = `Downloading… ${saved} photos`;
-      bar.style.width = Math.min(95, saved / 9) + '%';
+      const items = e.data.items;
+      writing = writing.then(() => saveMany(items)).then(([n, k]) => {
+        saved += n; skipped += k;
+        status.textContent = `Downloading… ${saved} photos`;
+        bar.style.width = Math.min(95, saved / 9) + '%';
+      }).catch(() => { failed = true; });
     } else if (e.data?.type === 'wh40k-photos-done') {
-      e.source.postMessage({ type: 'wh40k-photos-saved', saved }, from);
       window.removeEventListener('message', onMsg);
+      await writing;   // only say "done" once every photo is really on the phone
+      if (failed) return fail('The phone could not save the photos: its storage may be full. Free some space and try again.');
+      e.source.postMessage({ type: 'wh40k-photos-saved', saved }, from);
+      keepStorage();
       bar.style.width = '100%';
       status.textContent = `Done: ${saved} unit photos saved on this phone${skipped ? ` (${skipped} kept your own photo)` : ''}.`;
       setPrefs({ photosImported: true });
@@ -74,7 +97,7 @@ export function downloadPhotos(onDone) {
     if (!/^https?:\/\//.test(a)) a = 'http://' + a;
     try { from = new URL(a).origin; } catch { return fail('That address does not look right.'); }
     setPrefs({ photoPC: a });
-    retry.style.display = 'none'; heard = false; saved = 0; skipped = 0; bar.style.width = '0';
+    retry.style.display = 'none'; heard = false; saved = 0; skipped = 0; failed = false; bar.style.width = '0';
     window.removeEventListener('message', onMsg);
     window.addEventListener('message', onMsg);
     const w = window.open(`${a}/share.html?origin=${encodeURIComponent(location.origin)}`, 'wh40k-photos');
@@ -95,7 +118,7 @@ export function downloadPhotos(onDone) {
         const data = JSON.parse(await file.text());
         if (data.type !== 'wh40k-photos' || !Array.isArray(data.items)) throw new Error('bad file');
         let n = 0, kept = 0;
-        for (const it of data.items) for (const id of it.ids) { if (own.has(id)) { kept++; continue; } setPhoto(id, it.data, { fromPC: true }); n++; }
+        try { [n, kept] = await saveMany(data.items); keepStorage(); } catch { status.textContent = 'The phone could not save the photos: its storage may be full.'; return; }
         bar.style.width = '100%';
         status.textContent = `Done: ${n} unit photos saved on this phone${kept ? ` (${kept} kept your own photo)` : ''}.`;
         setPrefs({ photosImported: true }); toast(`${n} photos imported`); onDone && onDone();

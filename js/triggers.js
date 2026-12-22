@@ -30,20 +30,26 @@ export function triggersOf(text) {
     ['charge', 'own', new RegExp(`(friendly|this|your|that)${U}unit (ends|makes) a charge move|just after (it|this unit|a friendly${U}unit) (has )?(made|makes|ends) a charge move|(this|your|friendly)${U}unit declares? a charge`, 'i')],
     ['move', 'enemy', /enemy unit (ends|makes|starts) an? (normal|advance|fall[- ]back|move)|enemy unit ends a move|enemy units? (ends?|makes?) an? [\w ,-]*?(normal|advance|fall[- ]back)/i],
     ['move', 'own', new RegExp(`(friendly|this|your|that)${U}(unit|model) (ends|makes) an? (normal|advance|fall[- ]back)|selected to make a fall-back|from your army falls back`, 'i')],
+    ['arrive', 'enemy', /enemy unit (?:is set up|arrives)\b/i],
+    ['arrive', 'own', /(?:when|each time|just after) (?:this|that|your|the bearer's) (?:unit|model) (?:is set up on the battlefield(?!,? (?:from|using)[^.]*it can be set up| using[^.]*set up anywhere)|arrives from (?:strategic )?reserves(?!, it can be set up)|ends an ingress move)/i],
     ['destroyedOwn', 'own', new RegExp(`enemy unit destroys an?${U}unit from your army|(unit|model) from your army (that )?(was|is) (just )?destroyed|was just destroyed`, 'i')],
+    ['bearerDestroyed', 'own', /(when|if|first time|in which) (the bearer|this model) is destroyed/i],
     ['destroysEnemy', 'own', new RegExp(`(this|your|that|a)${U}unit (from your army )?destroys (an|one or more) enemy unit`, 'i')],
   ];
-  for (const [kind, who, re] of EV) if (re.test(t)) add({ kind, who });
+  for (const [kind, who, re] of EV) if (re.test(t)) add(kind === 'arrive' && /set up on the battlefield using the deep strike ability/i.test(t) ? { kind, who, deep: true } : { kind, who });
   // a friendly charge trigger only counts when no enemy charge matched the same words
   if (events.some(e => e.kind === 'chargeDeclare') && /declares? a charge/i.test(t) && !/(friendly|this|your)[\w' /-]*?unit declares? a charge/i.test(t)) events.splice(events.findIndex(e => e.kind === 'charge' && e.who === 'own'), events.some(e => e.kind === 'charge' && e.who === 'own') ? 1 : 0);
   const phases = [];
-  const first = t.split(/(?<=[.:])\s+(?=[A-Z])/)[0];   // the trigger is in the first sentence
+  const first = t.replace(/^[^.]{0,140}?\bonly\.\s*/i, '').replace(/^\([^)]*\)\s*/, '').split(/(?<=[.:])\s+(?=[A-Z])/)[0];   // the trigger is in the first sentence
   const re = /\b(?:(?:at the )?(start|end) of |in |during )?(either player's |each |your opponent's |your |the |any )(command|movement|shooting|charge|fight) phase/gi;
   let m;
   while ((m = re.exec(first))) {
     const w = (m[2] || '').toLowerCase();
     phases.push({ phase: PH[m[3].toLowerCase()], at: m[1] ? m[1].toLowerCase() : 'during', whose: /opponent/.test(w) ? 'opp' : /your/.test(w) ? 'own' : 'any' });
   }
+  // whole turns: the start is the Command phase, the end is the end of the Fight phase
+  for (const x of first.matchAll(/(?<!until (?:the )?)\b(start|end) of (your opponent's|your|any|each(?: player's)?|a|the|either player's) turn\b/gi)) { const at = x[1].toLowerCase(); phases.push({ phase: at === 'end' ? 'fight' : 'command', at, whose: /opponent/i.test(x[2]) ? 'opp' : /^your/i.test(x[2]) ? 'own' : 'any' }); }
+  if (/(?<!until (?:the )?)\bstart of (?:the|each) battle round\b/i.test(first) && !/warlord/i.test(t)) phases.push({ phase: 'command', at: 'start', whose: 'any', round: true });
   if (/\b(?:start|end) of (?:the |its |this )?battle-?shock step/i.test(t) || /battle-shock step of your command phase/i.test(t)) phases.push({ phase: 'command', at: 'during', whose: 'own' });
   if (/(?:at the )?end of any phase/i.test(first)) phases.push({ phase: '*', at: 'end', whose: 'any' });
   if (events.length) return events.map(e => ({ ...e, phases }));

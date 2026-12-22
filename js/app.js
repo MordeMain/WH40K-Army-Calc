@@ -5,6 +5,7 @@ import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLe
 import { playScreen } from './play.js';
 import { startGlossary } from './glossary.js';
 import { unitMarks, markIcon } from './marks.js';
+import { updateNow, reloadTo, latestVersion, APP_VERSION } from './update.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
 const app = document.getElementById('app');
@@ -36,22 +37,19 @@ function home() {
       h('a', { class: 'home-btn', href: '#/library' }, h('span', { class: 'hb-ico' }, '☰'), h('span', {}, h('b', {}, 'LIBRARY'), h('small', {}, 'Datasheets, stratagems, detachments'))),
       // shown until this phone has the unit photos, then it goes away
       photosDownloaded() ? null : h('button', { class: 'home-btn dl', onclick: () => downloadPhotos(() => home()) },
-        h('span', { class: 'hb-ico' }, '⇩'), h('span', {}, h('b', {}, 'DOWNLOAD PHOTOS'), h('small', {}, 'Get the unit photos from your PC (same Wi-Fi)')))),
+        h('span', { class: 'hb-ico' }, '⇩'), h('span', {}, h('b', {}, 'DOWNLOAD PHOTOS'), h('small', {}, 'Get the unit photos from your PC (same Wi-Fi)'))),
+      h('button', { class: 'btn ghost upd-btn', onclick: updateNow }, '⟳ UPDATE APP')),
     h('div', { class: 'home-foot', id: 'upd' })));
   loadIndex().then(i => { const u = document.getElementById('upd'); if (u) u.textContent = `Data updated ${i.updated.slice(0, 10)} · app ${APP_VERSION}`; });
   checkForUpdate();
 }
 
 // ---- make sure phones run the newest version (browsers keep old copies of the files) ----
-const APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || 'dev';
 async function checkForUpdate() {
   try {
-    const html = await fetch('index.html?check=' + Date.now(), { cache: 'no-store' }).then(r => r.text());
-    const latest = (/name="app-version" content="(\w+)"/.exec(html) || [])[1];
+    const latest = await latestVersion();
     if (!latest || latest === APP_VERSION || document.querySelector('.update-bar')) return;
-    document.getElementById('app').append(h('button', {
-      class: 'update-bar', onclick: () => { location.href = location.pathname + '?u=' + latest + location.hash; },
-    }, '⟳ A newer version is available — tap to update'));
+    document.getElementById('app').append(h('button', { class: 'update-bar', onclick: () => reloadTo(latest) }, '⟳ A newer version is available — tap to update'));
   } catch { /* offline */ }
 }
 window.addEventListener('focus', () => checkForUpdate());

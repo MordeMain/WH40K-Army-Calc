@@ -11,6 +11,14 @@ const sum = (c, fn) => c.reduce((s, n, f) => s + (f && fn(f) ? n : 0), 0);
  * rerolls: [{ key: 'rrHit'|'rrWound', value: '1'|'all', source, conditional }] from the attacker's abilities
  * command:  { available, use } Command Re-roll for the attacker
  */
+/** "D6" + 1 → "D6+1", 4 + 1 → 5 */
+function addFlat(v, n) {
+  const d = parseDice(v);
+  if (d.fixed != null) return Math.max(1, d.fixed + n);
+  const plus = d.plus + n;
+  return `${d.n > 1 ? d.n : ''}D${d.sides}${plus ? (plus > 0 ? '+' : '') + plus : ''}`;
+}
+
 export function attackWizard({ unit, weapon, profile: baseProfile, target, targetState, attackerState, dist, phase, apply, key, count, isMV, by, ask,
   opponentName = 'Your opponent', effects = [], rerolls = [], command = null, targetTags = [], tagNotes = [], snap = false }) {
   const melee = weapon.type === 'Melee';
@@ -19,7 +27,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     phase, cover: false, targetVisible: true, attackerIsMV: !!isMV, precision: false,
   };
   // every effect / re-roll starts switched on, except abilities whose text has a condition
-  const on = new Map([...effects.map(e => [e.id, true]), ...rerolls.map((x, i) => ['rr' + i, !x.conditional])]);
+  const on = new Map([...effects.map(e => [e.id, !e.cond]), ...rerolls.map((x, i) => ['rr' + i, !x.conditional])]);
   let def, plan, profile, fx;
   const alloc = packets => allocate(targetState.models, packets, { precision: opts.precision });
   let pending = null;   // roll the opponent is making on their phone
@@ -42,6 +50,10 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
         if (m.hit) fx.hit += m.hit;
         if (m.wound) fx.wound += m.wound;
         if (m.crit) fx.crit = Math.min(fx.crit, m.crit);
+        if (m.a) profile.A = addFlat(profile.A, m.a);
+        if (m.d) profile.D = addFlat(profile.D, m.d);
+        if (m.ws && parseInt(profile.BS)) profile.BS = Math.max(2, parseInt(profile.BS) - m.ws);
+        if (m.kw) kw.push(...m.kw);
         if (m.s) profile.S = (parseInt(profile.S) || 0) + m.s;
         if (m.ap) profile.AP = Math.min(0, (parseInt(profile.AP) || 0) - m.ap);
         if (m.lethal) kw.push('Lethal Hits');
@@ -116,14 +128,15 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     const a = plan.attacks;
     const attacksTxt = a.fixed != null ? String(a.fixed) : [a.base.fixed != null ? a.base.fixed : a.base.text, a.bonus ? '+' + a.bonus : '', ...a.bonusDice.map(x => '+' + x)].filter(Boolean).join(' ');
     const abilityHelp = Object.keys(plan.ab).filter(k => ABILITY_TEXT[k]).map(k => ABILITY_TEXT[k]);
-    const fxList = [...effects.map(e => [e.id, `${e.side === 'attacker' ? 'Your unit' : 'Target'}: ${modsText(e.mods)}`, e.source]),
+    const fxList = [...effects.map(e => [e.id, `${e.side === 'attacker' ? 'Your unit' : 'Target'}: ${modsText(e.mods)}${e.cond ? ' (switch on if it applies)' : ''}`, e.cond ? `${e.source}: ${e.cond}` : e.source]),
       ...rerolls.map((x, i) => ['rr' + i, `Re-roll ${x.key === 'rrHit' ? 'hit' : 'wound'} ${rrText(x.value)}${x.conditional ? ' (check its condition)' : ''}`, x.source])];
     frame('Attack setup',
       fxList.length ? h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, 'ACTIVE EFFECTS'),
         fxList.map(([id, text, src]) => toggle(on.get(id), h('span', {}, h('b', {}, text), h('small', {}, ' · ' + src)), v => { on.set(id, v); setup(); }))) : null,
       h('div', { class: 'field' }, h('label', {}, 'Weapons attacking (models with this weapon)'), stepper(opts.count, { min: 1, max: 60, onChange: v => { opts.count = v; setup(); } }),
         /^fd\d/.test(key || '') ? h('div', { class: 'hint' }, 'Firing Deck: at most one weapon per model inside.') : attackerState?.models ? h('div', { class: 'hint' }, `${attackerState.models.filter(m => m.w > 0).length} of ${attackerState.models.length} models left — count set from the survivors; change it if a different model was removed.`) : null),
-      !melee ? toggle(opts.cover || fx.cover, 'Target has the benefit of cover', v => { opts.cover = v; setup(); }) : null,
+      !melee && def.stealth ? h('p', { class: 'banner' }, h('b', {}, 'STEALTH'), plan.ab.ignoresCover ? ' · ignored by this weapon (Ignores Cover).' : ' · the target always has the benefit of cover: BS is 1 worse.')
+        : !melee ? toggle(opts.cover || fx.cover, 'Target has the benefit of cover', v => { opts.cover = v; setup(); }) : null,
       plan.precision && def.attached && (def.hasChar || opts.precision) ? toggle(opts.precision, 'Precision: allocate attacks to the attached CHARACTER first', v => { opts.precision = v; setup(); }) : null,
       plan.ab.indirect ? toggle(!opts.targetVisible, 'Target is not visible (indirect shooting)', v => { opts.targetVisible = !v; setup(); }) : null,
       info([

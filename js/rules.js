@@ -1,3 +1,4 @@
+import { liveBonuses } from './enhance.js';
 // Rules engine for Warhammer 40,000 11th edition (core rules as published on Wahapedia).
 // Weapon abilities, eligibility to shoot/fight, and the attack sequence numbers.
 
@@ -14,7 +15,7 @@ export const ABILITY_TEXT = {
   lethal: 'Lethal Hits: a critical hit automatically wounds (you may choose to roll instead).',
   dev: 'Devastating Wounds: a critical wound ends the attack and inflicts mortal wounds equal to D (max one model per critical wound).',
   twin: 'Twin-linked: you can re-roll the wound roll.',
-  ignoresCover: 'Ignores Cover: target cannot have the benefit of cover (unless it has Stealth).',
+  ignoresCover: 'Ignores Cover: target cannot have the benefit of cover, not even from Stealth.',
   cq: 'Close-Quarters / Pistol: can shoot while engaged (close-quarters shooting). Each model picks either its close-quarters weapons or its other ranged weapons.',
   assault: 'Assault: can shoot after an advance move (assault shooting, only [ASSAULT] weapons).',
   heavy: 'Heavy: +1 to hit if unengaged, not set up this turn and no model moved more than 3".',
@@ -141,7 +142,21 @@ export function unitDefence(pu, state, { precision = false } = {}) {
   const mem = membersOf(pu);
   const models = state?.models || [];
   const aliveIn = i => models.filter(m => (m.m ?? 0) === i && m.w > 0).length;
-  const defs = mem.map(x => defence(x.data));
+  // enhancements that help the whole unit count while their bearer is alive
+  const bonus = liveBonuses(mem, state).filter(b => b.when === 'stat' && b.scope === 'unit' && !b.cond);
+  const defs = mem.map(x => {
+    const d = defence(x.data);
+    for (const { mods: m } of bonus) {
+      if (m.t) d.T += m.t;
+      if (m.svSet) d.Sv = Math.min(d.Sv || 7, m.svSet);
+      if (m.sv) d.Sv -= m.sv;
+      if (m.inv) d.inv = d.inv ? Math.min(d.inv, m.inv) : m.inv;
+      if (m.fnp) d.fnp = d.fnp ? Math.min(d.fnp, m.fnp) : m.fnp;
+    }
+    return d;
+  });
+  // every model still in the unit needs Stealth; one granted by an enhancement ends with its bearer
+  const stealth = i => mem[i].data.abilities.some(a => /^stealth$/i.test(a.name) && (!a.from || mem.some((y, j) => y.enhancement?.name === a.from && (!state || aliveIn(j)))));
   const bodyIdx = mem.map((x, i) => i).filter(i => mem[i].role === 'bodyguard');
   const charIdx = mem.map((x, i) => i).filter(i => mem[i].role !== 'bodyguard');
   const bodyAlive = bodyIdx.filter(i => aliveIn(i));
@@ -154,7 +169,7 @@ export function unitDefence(pu, state, { precision = false } = {}) {
     ...g,
     T: Math.max(...tFrom.map(i => defs[i].T)),
     kws: [...new Set(defs.flatMap(d => d.kws))],
-    stealth: defs.every(d => d.stealth),
+    stealth: defs.every((d, i) => (state && !aliveIn(i)) || stealth(i)),
     modelsAlive: state ? models.filter(m => m.w > 0).length : 1,
     isMV: defs.some(d => d.isMV),
     group: mem[groupIdx].name,
@@ -568,8 +583,8 @@ export function planAttack(profile, target, def, opts) {
   if (ab.torrent) { hitNotes.push('Torrent: automatically hits'); }
   else {
     let bs = pn(profile.BS) || 6, hitMod = opts.hitMod || 0;
-    const cover = !melee && (opts.cover || (ab.indirect && !opts.targetVisible)) && (!ab.ignoresCover || def.stealth);
-    if (cover) { if (ab.psychic) hitNotes.push('Psychic: ignoring cover penalty to BS'); else { bs += 1; hitNotes.push('Target has benefit of cover: BS worsened by 1'); } }
+    const cover = !melee && (opts.cover || def.stealth || (ab.indirect && !opts.targetVisible)) && !ab.ignoresCover;   // Stealth 24.33, Ignores Cover 24.18
+    if (cover) { if (ab.psychic) hitNotes.push('Psychic: ignoring cover penalty to BS'); else { bs += 1; hitNotes.push(`Target has benefit of cover${def.stealth ? ' (Stealth)' : ''}: BS worsened by 1`); } }
     if (ab.heavy && !melee && opts.phase === 'shooting' && !opts.engaged && (opts.move === 'stationary') && !opts.setUpThisTurn) { hitMod += 1; hitNotes.push('Heavy: +1 to hit (did not move more than 3")'); }
     if (!melee && opts.engaged && opts.attackerIsMV && !ab.cq) { hitMod -= 1; hitNotes.push('Monster/Vehicle shooting while engaged: -1 to hit'); }
     if (opts.hitMod > 0) hitNotes.push('+1 to hit (other rules)');
@@ -660,7 +675,7 @@ export function stratParts(desc) {
 }
 
 /** Modifiers in one sentence of rules text. */
-function sentenceMods(s) {
+export function sentenceMods(s) {
   const m = {};
   const n = w => ({ one: 1, two: 2, '1': 1, '2': 2 }[w] ?? 1);
   let x;
@@ -699,6 +714,8 @@ const MOD_TEXT = {
   cover: () => 'benefit of cover', rrHit: v => (v === '1' ? 're-roll hit rolls of 1' : 're-roll hit rolls'), rrWound: v => (v === '1' ? 're-roll wound rolls of 1' : 're-roll wound rolls'),
   rrSave: v => (v === '1' ? 're-roll saves of 1' : 're-roll saves'),
   sv: v => (v < 0 ? `armour save worse by ${-v}` : `armour save better by ${v}`), ld: v => (v < 0 ? `Leadership worse by ${-v}` : `Leadership better by ${v}`),
+  a: v => `${v > 0 ? '+' : '−'}${Math.abs(v)} Attacks`, d: v => `+${v} Damage`, ws: v => `hits ${v} better (WS/BS)`, kw: v => v.map(k => `[${k.toUpperCase()}]`).join(' '),
+  w: v => `+${v} Wounds`, wSet: v => `${v} Wounds`, svSet: v => `${v}+ Save`, ocSet: v => `OC ${v}`,
   oc: v => `${v > 0 ? '+' : '−'}${Math.abs(v)} OC`, mv: v => `${v > 0 ? '+' : '−'}${Math.abs(v)}" Move`, giveCover: () => 'its targets have the benefit of cover',
 };
 export const modsText = m => Object.entries(m).map(([k, v]) => MOD_TEXT[k]?.(v)).filter(Boolean).join(', ');
@@ -768,9 +785,9 @@ export function usableAbilities(unit, wargearCounts = {}) {
   const items = wargearItems(unit).map(i => i.full);
   return unit.abilities.filter(a => (a.type !== 'Wargear' || (wargearCounts[a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()] || 0) > 0))
     .filter(a => !/^one shot$/i.test(a.name) && a.type !== 'Core')
-    .filter(a => /once per (battle|turn|phase)|you can use this ability|can use this ability/i.test(a.name + ' ' + plainText(a.desc)))
+    .filter(a => /once per (battle|turn|phase)|you can use this ability|can use (this ability|this enhancement|it\b)/i.test(a.name + ' ' + plainText(a.desc)))
     .map(a => {
-      const t = plainText(a.desc);
+      const t = plainText(a.use || a.desc);
       const once = /once per battle round/i.test(a.name + ' ' + t) ? 'round' : /once per battle/i.test(a.name + ' ' + t) ? 'battle' : /once per turn/i.test(a.name + ' ' + t) ? 'turn' : /once per phase/i.test(a.name + ' ' + t) ? 'phase' : null;
       const tgt = /select one (?:other )?friendly ([\w' /-]*?)unit/i.exec(t) || /one (?:other )?friendly ([\w' /-]*?)unit (?:within|that)/i.exec(t);
       return { name: a.name, desc: a.desc, wargear: items.includes(a.name), once, targetFriendly: tgt ? tgt[1].trim().split(/\s*\/\s*|\s+or\s+/i).filter(Boolean) : null,
@@ -904,7 +921,7 @@ export function unitTips(unit, leadNames = []) {
   let role;
   if (has('character') && leadNames.length) role = `Attach it to ${leadNames.slice(0, 2).join(' or ')} so its leader abilities boost that squad, and keep the bodyguards between it and the enemy.`;
   else if (has('transport') || has('dedicated transport')) role = `Carry an assault or objective-holding unit forward and drop it off where it's needed, using the hull to block lines of sight and charges.`;
-  else if (abHas(/deep strike/) && !has('battleline')) role = `Keep it in reserve and Deep Strike it in more than 9" from the enemy where its ${meleeFocus ? 'charge' : 'guns'} can reach a weak flank or an undefended objective.`;
+  else if (abHas(/deep strike/) && !has('battleline')) role = `Keep it in reserve and Deep Strike it in more than 8" from the enemy where its ${meleeFocus ? 'charge' : 'guns'} can reach a weak flank or an undefended objective.`;
   else if (abHas(/infiltrators|scouts/)) role = `Deploy it forward with Infiltrators/Scouts to grab objectives early, screen against enemy Deep Strike and pressure the enemy's backfield.`;
   else if (has('battleline')) role = `Use it to take and hold objectives, ${tough ? 'sitting on the contested middle ones where its durability matters' : shortRange ? 'pushing up to the contested ones where its short-ranged weapons can bite' : 'ideally in cover on your side or the flanks'}.`;
   else if (has('fly') && meleeFocus) role = `Use its speed and FLY to strike where the enemy is weakest and to reach objectives late in the game.`;

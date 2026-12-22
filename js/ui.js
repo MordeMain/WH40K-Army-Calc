@@ -229,7 +229,7 @@ export function rollEntry(host, { n, all = false, success, crit = () => false, r
       const ready = mode === 'reroll' ? total(keep.next) === need : mode === 'enter' && (!all || total(counts) === n);
       const btns = h('div', { class: 'row gap nav-inline' });
       if (mode === 'enter' && command && !cmdUsed && command.available() && total(counts) > 0)
-        btns.append(h('button', { class: 'btn ghost cmd-rr', type: 'button', onclick: async () => { if (await command.use()) { cmdUsed = true; mode = 'pick'; draw(); } } }, '↻ Command Re-roll (1CP)'));
+        btns.append(h('button', { class: 'btn ghost cmd-rr', type: 'button', onclick: async () => { if (await command.use()) { cmdUsed = true; mode = 'pick'; draw(); } } }, `↻ Command Re-roll (${command.cost?.() ?? 1}CP)`));
       btns.append(h('button', { class: 'btn grow', type: 'button', disabled: ready ? null : true, onclick: () => finish() },
         mode === 'reroll' ? 'Use re-rolled dice' : (confirm ? confirm(counts) : 'Continue')));
       host.append(...[

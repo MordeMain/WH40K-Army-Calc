@@ -65,7 +65,7 @@ const G = [
   // deployment and unit abilities
   [/deep strike/, 'The unit can wait in reserve and arrive almost anywhere on the battlefield, away from enemies.'],
   [/lone operative/, 'Can only be targeted by shooting from close by (12"), unless it is part of an attached unit.'],
-  [/stealth/, 'Harder to hit at range: shooting at this unit is penalised as if it had cover.'],
+  [/stealth/, 'If every model in the unit has it, the unit always counts as in cover against shooting: the attacker’s BS is 1 worse.'],
   [/scouts?(?: \d+")/, 'Before the first turn, the unit can move up to this distance.'],
   [/infiltrators?/, 'Can be set up outside your deployment zone, away from the enemy.'],
   [/deadly demise(?: (?:\d|D3|D6))?/, 'When this model is destroyed, roll a D6: on a 6 it explodes and deals mortal wounds to units close by.'],
@@ -76,6 +76,45 @@ const G = [
   [/battleline/, 'Core troops of the army. Some rules and missions reward them.'],
   [/stratagems?/, 'A one-off trick paid for with Command Points. Each one can be used once per phase.'],
   [/warlord/, 'The leader of your army. Some rules only work for this model.'],
+  // words used by stratagems and enhancements
+  [/(?:not )?(?:fully )?hidden(?! (?:hand|blade))/, 'Infantry, Beasts and Swarms inside terrain whose unit has not shot since the previous turn. Enemies only see them from within detection range (normally 15").'],
+  [/detection range/, 'How close an enemy must be to see a hidden unit: 15" unless a rule changes it.'],
+  [/fully visible/, 'Every part of the target that faces the attacker can be seen. If not, the target gets the benefit of cover.'],
+  [/\bmobile\b/, 'The model can move straight through dense terrain, as Infantry can.', 'caps'],
+  [/battlefield edges?/, 'The outer edge of the table. Units from reserves usually arrive wholly within 6" of one.'],
+  [/deployment zones?/, 'The part of the table where a player sets up their army before the battle.'],
+  [/wholly within/, 'Every part of every model’s base must be inside that distance or area.'],
+  [/eligible to shoot/, 'Allowed to shoot now. Normally not after advancing or falling back, or when the unit already shot this phase.'],
+  [/eligible to (?:declare a )?charge/, 'Allowed to charge now. Normally not after advancing or falling back, or when already engaged.'],
+  [/eligible to fight/, 'Allowed to fight now: it is engaged, or it charged this turn, and it has not fought yet this phase.'],
+  [/selected to (?:shoot|fight|move)/, 'The moment a player picks this unit for that step, before anything is rolled or moved.'],
+  [/(?:starts? an |performs? an )?actions?(?= (?:is|does|while|this|that|before|until|and)|[.,;)]|$)/, 'A mission task done instead of shooting. It is usually lost if the unit moves, shoots or fights.'],
+  [/re-?rolls?/, 'Roll the die again and keep the second result. A die can never be re-rolled twice.'],
+  [/unmodified/, 'The number the die shows, before any plus or minus.'],
+  [/\bheals?\b/, 'Wounded models get lost wounds back. If nobody is wounded, a destroyed model can come back with 1 wound.'],
+  [/attached units?/, 'A squad and the Leader (or Support) that joined it. They count as one unit.'],
+  [/bodyguard (?:models?|units?)/, 'The squad a Leader has joined. It takes the damage first.'],
+  [/coherency/, 'Models of a unit must stay close to each other. Stragglers are removed at the end of the turn.'],
+  [/half range/, 'Within half of the weapon’s range: this is where Rapid Fire and Melta work.'],
+  [/InSv/, 'Invulnerable save: Armour Penetration never changes it.'],
+  [/\bfly\b/, 'Can take to the skies: move over models and terrain, with 2" less movement.', 'caps'],
+  // unit keywords, only when written in capitals
+  [/smoke(?=\W|$)/, 'Units with smoke launchers. They can use the Smokescreen stratagem to give cover.', 'caps'],
+  [/explosives|grenades/, 'Units carrying grenades. They can use the Explosives stratagem to deal mortal wounds.', 'caps'],
+  [/infantry/, 'Keyword: soldiers on foot. They can hide in terrain and move through it.', 'caps'],
+  [/mounted/, 'Keyword: bikes, horses and other riders.', 'caps'],
+  [/monsters?/, 'Keyword: large creatures. They can shoot while engaged, at −1 to hit.', 'caps'],
+  [/vehicles?/, 'Keyword: tanks, walkers and other machines. They can shoot while engaged, at −1 to hit.', 'caps'],
+  [/walkers?/, 'Keyword: vehicles on legs.', 'caps'],
+  [/characters?/, 'Keyword: heroes. Leaders can join a squad; Precision attacks can pick them out.', 'caps'],
+  [/epic heroe?s?/, 'Keyword: named characters. Only one of each in an army, and no enhancements.', 'caps'],
+  [/psykers?/, 'Keyword: models with psychic powers. Some rules work better against them.', 'caps'],
+  [/transports?/, 'Keyword: can carry other units inside.', 'caps'],
+  [/aircraft/, 'Keyword: planes. They start in reserves, only make ingress moves, and leave again at the end of the opponent’s turn.', 'caps'],
+  [/titanic/, 'Keyword: the very biggest models. Many stratagems can’t be used on them.', 'caps'],
+  [/beasts?|swarms?/, 'Keyword: animals and swarms. Like Infantry, they can hide in terrain.', 'caps'],
+  [/terminators?/, 'Keyword: units in Terminator armour.', 'caps'],
+  [/fortifications?/, 'Keyword: buildings and defences. They can’t go into reserves.', 'caps'],
   // army rules and statuses
   [/contagion range/, 'How far Nurgle’s Gift reaches: 3" in battle round 1, 6" in round 2 and 9" from round 3 on, up to 12" with bonuses.'],
   [/afflicted/, 'In Contagion Range of the Death Guard: −1 Toughness, plus the effect of the Plague chosen before the battle.'],
@@ -105,22 +144,52 @@ function mark(root) {
   const todo = new Set();
   for (const z of zones) {
     const w = document.createTreeWalker(z, NodeFilter.SHOW_TEXT);
-    while (w.nextNode()) { const n = w.currentNode; if (n.data.length > 3 && !n.parentElement.closest(SKIP)) todo.add(n); }
+    while (w.nextNode()) { const n = w.currentNode; if (n.data.length && !n.parentElement.closest(SKIP)) todo.add(n); }
   }
+  // one phrase can be cut up by markup ("<span>[RAPID</span> <span>FIRE]</span>"), so whole runs of text are read
+  const runs = [];
   for (const n of todo) {
-    const t = n.data;
-    RE.lastIndex = 0;
-    let m, last = 0, frag = null;
-    while ((m = RE.exec(t))) {
-      const i = Object.entries(m.groups).find(([, v]) => v != null)?.[0].slice(1);
-      frag ||= document.createDocumentFragment();
-      frag.append(t.slice(last, m.index));
+    const block = n.parentElement.closest('li, p, div, td, ul, button, summary, label, small') , prev = runs.at(-1);
+    if (prev && prev.block === block && !brBetween(prev.nodes.at(-1), n)) prev.nodes.push(n); else runs.push({ block, nodes: [n] });
+  }
+  for (const { nodes } of runs) markRun(nodes);
+}
+/** Is there a line break or an already marked word between two text nodes? */
+function brBetween(a, b) {
+  const r = document.createRange();
+  r.setStartAfter(a); r.setEndBefore(b);
+  const f = r.cloneContents();
+  return !!f.querySelector('br, .gl, ul, li, p, div, img') || f.textContent.trim().length > 0;
+}
+function markRun(nodes) {
+  const text = nodes.map(n => n.data).join('');
+  const hits = [];
+  RE.lastIndex = 0;
+  let m;
+  while ((m = RE.exec(text))) {
+    const i = Object.entries(m.groups).find(([, v]) => v != null)?.[0].slice(1);
+    if (G[+i][2] === 'caps' && m[0] !== m[0].toUpperCase()) continue;
+    hits.push({ a: m.index, b: m.index + m[0].length, i, t: m[0] });
+  }
+  if (!hits.length) return;
+  let pos = 0;
+  for (const n of nodes) {
+    const t = n.data, from = pos, to = pos + t.length;
+    pos = to;
+    const here = hits.filter(x => x.a < to && x.b > from);
+    if (!here.length) continue;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    for (const x of here) {
+      const a = Math.max(0, x.a - from), b = Math.min(t.length, x.b - from);
+      if (a > last) frag.append(t.slice(last, a));
       const s = document.createElement('span');
-      s.className = 'gl'; s.dataset.g = i; s.textContent = m[0];
+      s.className = 'gl'; s.dataset.g = x.i; s.dataset.t = x.t; s.textContent = t.slice(a, b);
       frag.append(s);
-      last = m.index + m[0].length;
+      last = b;
     }
-    if (frag) { frag.append(t.slice(last)); n.replaceWith(frag); }
+    if (last < t.length) frag.append(t.slice(last));
+    n.replaceWith(frag);
   }
 }
 
@@ -130,7 +199,7 @@ function showPop(el) {
   closePop();
   pop = document.createElement('div');
   pop.className = 'gl-pop';
-  const b = document.createElement('b'); b.textContent = el.textContent;
+  const b = document.createElement('b'); b.textContent = el.dataset.t || el.textContent;
   const p = document.createElement('div'); p.textContent = G[+el.dataset.g][1];
   pop.append(b, p);
   document.body.append(pop);
