@@ -5,7 +5,7 @@ import { openRoom, newCode, online } from './sync.js';
 import { buildUnitModels, canUse, activeAbilities, defence, unitDefence, membersOf, splitsOnBodyguardDeath, warlordStatus, warlordGivesCP, wargearItems, wargearLeft, specialCarriers,
   stratParts, parseEffects, effectDuration, stratTargets, matchesKeywords, abilityRerolls, usableAbilities, modsText, stratAction, applyMortals, unitTips, atHalfStrength, unitLeadership, shockEffect, shockModifiers } from './rules.js';
 import { attackWizard } from './attack.js';
-import { triggersOf, conditionsOf, healDice, reanimate, auraOf, revivesModel } from './triggers.js';
+import { triggersOf, conditionsOf, healDice, reanimate, auraOf, revivesModel, reanimationBoost, reanimationPlus, healTarget } from './triggers.js';
 import { getPhoto, avatar } from './photos.js';
 import { unitMarks, markIcon } from './marks.js';
 import { transportInfo, canCarry, packing, isDedicated, firingDeck, specialDisembark } from './transport.js';
@@ -781,6 +781,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     toast(`${s.name}: −${cost}CP`);
     if (fromRes && friendly) return arriveSheet(friendly, { by: s.name, text: plainT(p.effect) });
     if (friendly && putsInReserve(p.effect)) return offerReserve(friendly, s.name, p.effect);
+    if (friendly && isRP(p.effect) && !/for each of your/i.test(plainT(p.effect))) {
+      const t = plainT(p.effect), led = membersOf(friendly).some((m, i) => m.role !== 'bodyguard' && matchesKeywords(m.data, ['CHARACTER']) && unitState(me, friendly.uid).models.some(x => (x.m ?? 0) === i && x.w > 0));
+      const plus = (/D3\+1 wounds if/i.test(t) && led) || (/cryptek unit, it reanimates an additional 1/i.test(t) && membersOf(friendly).some(m => matchesKeywords(m.data, ['CRYPTEK']))) ? 1 : 0;
+      return reanimateSheet(friendly, 'D3', s.name, { rp: true, plus });
+    }
     const action = stratAction(p.effect);
     if (action && friendly && (action.type === 'shoot' || action.type === 'fight')) return actionAttack(friendly, action, s.name, /only that enemy unit|target only that/i.test(p.effect) ? enemy : null);
     if (action && action.type === 'mortal' && friendly) return mortalRoll(friendly, action, s.name, enemy);
@@ -1048,7 +1053,11 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const se = shockEffect(a.desc);
       if (se) await doShock(se, a.name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), friendly, enemy);
       if (putsInReserve(a.desc) && friendly) await offerReserve(friendly, cleanName(a.name), a.desc);
-      if (a.heals) restoreModels(friendly, a);
+      if (isRP(a.desc)) {
+        const kw = !a.targetFriendly && healTarget(a.desc);
+        const t = kw ? await pickUnit(me, kw, `${cleanName(a.name)}: which unit heals?`) : friendly;
+        if (t) reanimateSheet(t, healDice(a.desc) || 'D3', a.name, { rp: true });
+      } else if (a.heals) restoreModels(friendly, a);
     }
     function restoreModels(target, a) {
       const s3 = sheet('Restore models: ' + target.name, { onClose: () => { openSheetRefresh = prevRefresh; } });
@@ -1342,13 +1351,15 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         if (trs.every(t => t.phase === '*') && !src.heal) hit = false;
         if (trs.every(t => t.at === 'during') && !src.heal && (!ACTIVE_VERB.test(text) || PASSIVE.test(text))) hit = false;
       }
-      if (hit && src.heal && !unitState(R, u.uid).models.some(x => !x.gone && x.w < x.W)) hit = false;   // nothing to heal
+      const boost = reanimationBoost(a), healKw = src.heal && healTarget(a.desc);
+      const hurt = x => unitState(R, x.uid).models.some(y => !y.gone && y.w < y.W);
+      if (hit && src.heal && !(healKw ? unitList(R).some(x => aliveIn(R, x.uid) && hurt(x) && membersOf(x).some(y => matchesKeywords(y.data, healKw))) : hurt(u))) hit = false;   // nothing to heal
       if (hit && ev.kind !== 'phase' && u && relUid && !/friendly|from your army/i.test(text) && relUid !== u.uid && !membersOf(u).some(x => x.uid === relUid)) hit = false;
       const once = onceOf(a.name + ' ' + text);
       if (hit && once && u && usedAlready(R, u.uid, (m?.uid || u.uid) + ':' + a.name, once)) hit = false;
       // auras: a unit that just moved or charged may now be in (or out of) range
       const aura = auraOf(a);
-      if (!hit && aura && u && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own && !shockEffect(a.desc) && auraFits(text, findUnit(ev.role, ev.uid)) && (!isContagion(a.name) || hasContagion(R))) { hit = true; viaAura = true; }
+      if (!hit && aura && u && !(boost && ev.uid === u.uid) && (ev.kind === 'move' || ev.kind === 'charge') && (aura.side === 'enemy') !== own && !shockEffect(a.desc) && auraFits(text, findUnit(ev.role, ev.uid)) && (!isContagion(a.name) || hasContagion(R))) { hit = true; viaAura = true; }
       if (hit) out.push({ kind: src.heal ? 'heal' : 'ability', name: a.name, src: isContagion(a.name) ? null : u?.uid || null, member: isContagion(a.name) ? 'Army rule' : m?.name || (src.armyWide ? 'Army rule' : 'Detachment rule'), memberUid: m?.uid || null, text: a.desc, aura: aura?.side || null, viaAura, when: died ? 'bearerDestroyed' : null, once, heal: src.heal || null });
     }
     for (const s of armies[R]?.strats || []) {
@@ -1430,7 +1441,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
     return x ? +x[1] : /engagement range/i.test(t.slice(0, 400)) ? 1 : null;
   }
   const evGroup = ev => [ev.kind, ev.role, ev.uid, ev.move || '', ev.targetUid || ''].join('|');
-  const manualOnly = p => p.kind === 'strat' || p.once === 'battle';   // CP and one-use rules are always the player's call
+  const manualOnly = p => p.kind === 'strat' || p.once === 'battle' || !!reanimationBoost({ name: p.name, desc: p.text });   // CP and one-use rules are always the player's call
   let queueBusy = false;
   async function runQueue() {
     if (queueBusy) return;
@@ -1448,7 +1459,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         const auto = ok != null && r != null && r <= ok && !manualOnly(p);
         const ans = await openPrompt(id, p, { auto: auto ? ok : null });
         queued.delete(id);
-        if (ans === 'yes' && r != null && ok == null && p.kind !== 'strat') confirmed.set(g0, r);
+        if (ans === 'yes' && r != null && ok == null && !manualOnly(p)) confirmed.set(g0, r);
         await wait(250);
       }
     } finally { queueBusy = false; }
@@ -1508,8 +1519,8 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   const itemText = i => `${i.when === 'attacked' ? 'when attacked' : i.when === 'attacking' ? 'when attacking' : ''}${i.filter ? ` (${i.filter})` : ''}${i.when === 'status' ? '' : ': '}${modsText(i.mods)}`;
   function ruleSummary(c) {
     const { tag, items } = ruleItems(me, c);
-    const se = shockEffect(c.text);
-    const lines = [...items.map(i => `${i.side === 'enemy' ? 'Enemy unit' : 'Your unit'} ${itemText(i)}`),
+    const se = shockEffect(c.text), boost = reanimationBoost({ name: c.name, desc: c.text });
+    const lines = [boost ? `Yes = the next time its Reanimation Protocols activate, you also roll ${boost.extra} extra wounds. Nothing is healed now.` : null, ...items.map(i => `${i.side === 'enemy' ? 'Enemy unit' : 'Your unit'} ${itemText(i)}`),
       se ? (se.type === 'test' ? `Battle-shock test${se.mod ? ` at ${se.mod}` : ''} for the ${se.side === 'enemy' ? 'enemy' : 'friendly'} unit` : se.type === 'set' ? 'The unit is Battle-shocked' : 'The unit is no longer Battle-shocked') : null].filter(Boolean);
     return lines.length ? [tag && isContagion(c.name) ? h('p', { style: { margin: '4px 0' } }, h('b', {}, tag)) : null, h('ul', { class: 'conds' }, lines.map(l => h('li', {}, l)))] : null;
   }
@@ -1582,7 +1593,13 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       const s = unitState(me, u.uid);
       await room.update(putUnit(me, u.uid, { ...s, usedAb: { ...(s.usedAb || {}), [(c.memberUid || u.uid) + ':' + c.name]: stamp() } }));
     };
-    if (c.kind === 'heal') { await markUsed(); return reanimateSheet(u, c.heal, c.name); }
+    if (c.kind === 'heal') {
+      const kw = healTarget(c.text);
+      const t = kw ? await pickUnit(me, kw, `${cleanName(c.name)}: which unit heals?`) : u;
+      if (!t) return;
+      await markUsed();
+      return reanimateSheet(t, c.heal, c.name, { rp: isRP(c.text) });
+    }
     await markUsed();
     const text = plainT(c.text);
     const action = c.viaAura ? null : stratAction(text);
@@ -1603,28 +1620,75 @@ async function gameScreen(code, role, { shell, setCleanup }) {
   }
 
   /** Reanimation Protocols and other healing: tap what the die landed on; wounds go to wounded models, then bring models back. */
-  function reanimateSheet(u, dice, name) {
+  const isRP = text => /reanimation protocols|\bresurrects?\b/i.test(plainT(text)) && !!healDice(text);
+  /** Other units on the table whose rule adds wounds to this unit's Reanimation Protocols (Canoptek Reanimator…). */
+  function boostsFor(u) {
+    const out = [];
+    if (!aliveIn(me, u.uid)) return out;
+    for (const x of unitList(me)) {
+      if (!aliveIn(me, x.uid)) continue;
+      const s = unitState(me, x.uid);
+      membersOf(x).forEach((m, mi) => {
+        if (!s.models.some(y => (y.m ?? 0) === mi && y.w > 0)) return;
+        for (const a of m.data.abilities) {
+          const b = reanimationBoost(a);
+          if (!b || (b.aura && x.uid === u.uid) || !auraFits(plainT(a.desc), u)) continue;
+          if (a.type === 'Wargear' && !((m.wargear || {})[cleanName(a.name)] > 0)) continue;
+          const once = onceOf(a.name + ' ' + plainT(a.desc)), key = m.uid + ':' + a.name;
+          if (once && usedAlready(me, x.uid, key, once)) continue;
+          const c = { name: a.name, text: a.desc, aura: b.aura ? 'friendly' : null, src: x.uid }, known = b.aura && st.effects?.[auraId(c, u.uid)] ? true : null;
+          const same = b.aura && out.find(o => o.c.name === a.name);   // the same aura only counts once (22.01)
+          if (same) { same.srcs.push(c); if (known) same.yes = true; continue; }
+          out.push({ ...b, c, srcs: [c], from: m.name, x, key, once, yes: known });
+        }
+      });
+    }
+    return out;
+  }
+  function reanimateSheet(u, dice, name, { rp = false, plus = 0 } = {}) {
     if (!u) return;
-    const n = dice === 'D6' ? 6 : dice === 'D3' ? 3 : Math.max(1, +dice || 1);
-    const s = sheet(cleanName(name));
+    const sides = d => (d === 'D6' ? 6 : d === 'D3' ? 3 : 0);
+    const s = sheet(cleanName(name)), boosts = rp ? boostsFor(u) : [];
+    const own = rp ? membersOf(u).reduce((t, m) => t + (m.enhancement ? reanimationPlus(m.enhancement.desc) : 0), 0) + plus : 0;
+    const reroll = rp && membersOf(u).some(m => m.data.abilities.some(a => /reanimation protocols activate, you can re-roll/i.test(plainT(a.desc))));
+    let base = sides(dice) ? null : Math.max(1, +dice || 1);
+    const extra = b => (b.yes ? (sides(b.extra) ? b.roll || 0 : +b.extra) : 0);
+    const ready = () => base != null && boosts.every(b => b.yes != null && (!b.yes || !sides(b.extra) || b.roll));
+    const pick = (n, val, set) => h('div', { class: 'die-pick' }, Array.from({ length: n }, (_, i) => h('button', { class: 'die-btn' + (val === i + 1 ? ' on' : ''), onclick: () => { set(i + 1); draw(); } }, String(i + 1))));
     const draw = () => {
       const cur = unitState(me, u.uid);
       const live = cur.models.filter(m => !m.gone);
       clear(s.body).append(h('div', { class: 'pad' },
-        h('div', { class: 'def-from' }, h('b', {}, u.name), ` heals ${dice} wound${dice === '1' ? '' : 's'}`),
+        h('div', { class: 'def-from' }, h('b', {}, u.name), ` heals ${dice}${own ? '+' + own : ''} wound${dice === '1' && !own ? '' : 's'}`),
         h('div', { class: 'wounds-left' },
           h('div', {}, h('b', {}, `${live.filter(m => m.w > 0).length}/${live.length}`), h('small', {}, 'models')),
           h('div', {}, h('b', {}, String(live.reduce((t, m) => t + m.W - Math.max(0, m.w), 0))), h('small', {}, 'wounds lost'))),
-        h('p', {}, dice === 'D3' ? 'Roll a D3 (or a D6: 1–2 = 1, 3–4 = 2, 5–6 = 3) and tap what it landed on.' : `Roll ${dice === 'D6' ? 'a D6' : dice} and tap the result.`),
-        h('div', { class: 'die-pick' }, Array.from({ length: n }, (_, i) => h('button', { class: 'die-btn', onclick: () => go(i + 1) }, String(i + 1)))),
+        boosts.map(b => h('div', { class: 'fx-box' }, h('div', { class: 'fx-title' }, cleanName(b.c.name)),
+          h('p', {}, `Is ${u.name} within ${b.range}" of ${b.srcs.length > 1 ? 'a ' : ''}${b.from}?${b.once ? ' Use it now?' : ''}`),
+          h('div', { class: 'seg' }, [[true, `Yes · +${b.extra}`], [false, 'No']].map(([v, l]) => h('button', { class: b.yes === v ? 'on' : '', onclick: () => { b.yes = v; draw(); } }, l))))),
+        sides(dice) ? h('p', {}, dice === 'D3' ? 'Roll a D3 (or a D6: 1–2 = 1, 3–4 = 2, 5–6 = 3) and tap what it landed on.' : 'Roll a D6 and tap the result.') : null,
+        reroll ? h('p', { class: 'muted' }, 'This unit may re-roll this dice.') : null,
+        sides(dice) ? pick(sides(dice), base, v => { base = v; if (!boosts.length) go(); }) : null,
+        boosts.filter(b => b.yes && sides(b.extra)).map(b => [h('p', {}, `Extra ${b.extra} from ${b.from}:`), pick(sides(b.extra), b.roll, v => { b.roll = v; })]),
+        boosts.length || !sides(dice) ? h('button', { class: 'btn big', disabled: ready() ? null : true, onclick: () => go() }, ready() ? (n => `Heal ${n} wound${n > 1 ? 's' : ''}`)(base + own + boosts.reduce((t, b) => t + extra(b), 0)) : 'Heal') : null,
         h('p', { class: 'muted' }, 'Each wound heals a wounded model first; when none is wounded it returns a destroyed model with 1 wound, which the next wounds keep healing.')));
     };
-    const go = async v => {
-      const cur = unitState(me, u.uid);
+    let fin = false;
+    const go = async () => {
+      if (fin) return;
+      fin = true;
+      const v = base + own + boosts.reduce((t, b) => t + extra(b), 0);
+      const cur = unitState(me, u.uid), upd = {};
       const r = reanimate(cur.models, v);
-      await room.update({ ...putUnit(me, u.uid, { ...cur, models: r.models }), ...log(`${cleanName(name)}: ${u.name} healed ${r.healed} wound(s)${r.returned ? ` and ${r.returned} model(s) returned` : ''} (rolled ${v}).`) });
+      Object.assign(upd, putUnit(me, u.uid, { ...cur, models: r.models }));
+      for (const b of boosts) {   // remember who is near; mark once-per-round rules as used
+        if (b.aura) for (const c of b.srcs) { const id = `effects/${auraId(c, u.uid)}`; if (!b.yes) upd[id] = null; else if (c === b.srcs[0] && !b.srcs.some(y => st.effects?.[auraId(y, u.uid)])) upd[id] = auraEffect(c, me, u.uid); }
+        else if (b.yes) { const k = `units/${me}/${b.x.uid}`, bs = upd[k] ? JSON.parse(upd[k]) : unitState(me, b.x.uid); Object.assign(upd, putUnit(me, b.x.uid, { ...bs, usedAb: { ...(bs.usedAb || {}), [b.key]: stamp() } })); }
+      }
+      const how = [`rolled ${base}`, own ? `+${own}` : '', ...boosts.filter(b => b.yes).map(b => `+${extra(b)} ${b.from}`)].filter(Boolean).join(', ');
+      await room.update({ ...upd, ...log(`${cleanName(name)}: ${u.name} healed ${r.healed} wound(s)${r.returned ? ` and ${r.returned} model(s) returned` : ''} (${how}).`) });
       clear(s.body).append(h('div', { class: 'pad' }, h('div', { class: 'res-big' },
-        h('div', {}, h('b', {}, String(v)), h('small', {}, 'rolled')), h('div', {}, h('b', {}, String(r.healed)), h('small', {}, 'wounds healed')), h('div', {}, h('b', {}, String(r.returned)), h('small', {}, 'models back'))),
+        h('div', {}, h('b', {}, String(v)), h('small', {}, 'wounds rolled')), h('div', {}, h('b', {}, String(r.healed)), h('small', {}, 'wounds healed')), h('div', {}, h('b', {}, String(r.returned)), h('small', {}, 'models back'))),
         h('p', { class: 'muted' }, `${u.name}: ${r.models.filter(m => !m.gone && m.w > 0).length}/${r.models.filter(m => !m.gone).length} models.`),
         h('button', { class: 'btn big', onclick: () => s.close() }, 'Done')));
     };
@@ -2274,12 +2338,14 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       if (aliveIn(me, u.uid) && !isShocked(me, u.uid)) shockSheet(u, { reason: 'Desperate Escape' });
     }
   }
+  /** A unit that boosts Reanimation Protocols moved: who is near it has to be asked again. */
+  const forgetBoosts = u => Object.fromEntries(liveEffects().filter(([, e]) => e.aura && e.src === u.uid && reanimationBoost({ name: '', desc: e.text || '' })).map(([id]) => [`effects/${id}`, null]));
   async function setMove(u, k) {
     const s = unitState(me, u.uid);
     if (k === 'fellback' && s.engaged) return fallbackSheet(u, null);
     if (s.arrived && phase() === 'movement' && ['moved', 'advanced'].includes(k) && !await confirmBox(`${u.name} arrived from reserves this turn, so it can’t move again. Move anyway (only if a rule allows it)?`, 'Move anyway')) return;
     const ev = ['moved', 'advanced', 'fellback'].includes(k) && s.move !== k ? emitPrompts({ kind: 'move', role: me, uid: u.uid, name: u.name, move: k }) : {};
-    await room.update({ ...putUnit(me, u.uid, { ...s, move: k }), ...ev });
+    await room.update({ ...putUnit(me, u.uid, { ...s, move: k }), ...(k !== 'stationary' && s.move !== k ? forgetBoosts(u) : {}), ...ev });
   }
 
   // ---- charge phase: one unit at a time, target, distance, 2D6 ----

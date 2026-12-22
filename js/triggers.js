@@ -72,10 +72,12 @@ export function conditionsOf(text) {
 
 /** Does this ability heal / bring back models? Returns the dice to roll ('D3', 'D6', or a number). */
 export function healDice(text) {
+  if (reanimationBoost({ name: "", desc: text }) || reanimationPlus(text) || /each time this unit.s reanimation protocols activate, you can re-roll/i.test(plain(text))) return null;   // only adds to Reanimation Protocols
   const t = plain(text);
   let m;
   if ((m = /heals? (D3|D6|\d+) wounds?/i.exec(t))) return m[1].toUpperCase();
-  if (/reanimation protocols activate/i.test(t)) return 'D3';
+  if ((m = /reanimating (D3|D6) wounds/i.exec(t))) return m[1].toUpperCase();
+  if (/reanimation protocols activate|activates its reanimation protocols/i.test(t)) return 'D3';
   return null;
 }
 
@@ -108,3 +110,23 @@ export function auraOf(ability) {
 /** Stratagem actions beyond modifiers: bring back a just-destroyed model as its own unit. */
 export const revivesModel = effectText => /set up the destroyed model|starting strength of 1/i.test(plain(effectText));
 export const halfStartingWounds = effectText => /half of its starting number of wounds/i.test(plain(effectText));
+
+/**
+ * Rules of ANOTHER unit that make Reanimation Protocols heal more ("While a friendly NECRONS unit is within 3" of
+ * this model, each time that unit's Reanimation Protocols activate, that unit heals an additional D3 wounds").
+ * They never heal by themselves: they are added when Reanimation Protocols are rolled. Null for other rules.
+ */
+export function reanimationBoost(ability) {
+  const t = plain(ability.desc);
+  if (!/reanimation protocols/i.test(t) || !/friendly [\w' /-]*?unit/i.test(t)) return null;
+  const x = /(?:heals|reanimates) (?:an additional (D3|D6|\d+) wounds?|(\d+) additional wounds?)/i.exec(t);
+  if (!x) return null;
+  return { extra: (x[1] || x[2]).toUpperCase(), range: +(/within (\d+)"/i.exec(t) || [])[1] || null, aura: /\(aura\)/i.test(ability.name) };
+}
+/** "+1 to the roll" a unit gets on its own Reanimation Protocols. */
+export const reanimationPlus = text => +(/reanimation protocols, \+(\d) to the roll/i.exec(plain(text)) || [])[1] || 0;
+/** Heals one chosen friendly unit instead of its own: the keywords it can choose from, or null. */
+export function healTarget(text) {
+  const m = /select (?:up to )?one (?:friendly|of those) ([A-Z][A-Z' /-]+?) units?\b/.exec(plain(text));
+  return m ? m[1].split(/\s*\/\s*/).map(k => k.trim()) : null;
+}

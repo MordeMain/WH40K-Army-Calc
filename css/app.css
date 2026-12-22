@@ -563,3 +563,4 @@ ul.conds li { margin-bottom: 4px; }
 .res-btn.late { border-color: #ffc440; color: #ffc440; animation: bang-glow 1.6s ease-in-out infinite; }
 .enh { color: #8fd694; font-size: 12px; margin-top: 3px; }
 .cnt.why { color: var(--red); }
+.die-btn.on { background: var(--orange); color: #140803; }
