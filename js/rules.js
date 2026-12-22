@@ -669,6 +669,14 @@ function sentenceMods(s) {
   if ((x = /(improve|worsen) the armour penetration characteristic of (?:that|those|the) attacks? by (\d|one)/i.exec(s))) m.ap = (x[1].toLowerCase() === 'improve' ? 1 : -1) * n(x[2]);
   if ((x = /add (\d|one) to the strength characteristic/i.exec(s))) m.s = n(x[1]);
   if (/subtract 1 from the damage characteristic/i.test(s)) m.dmg = -1;
+  if ((x = /worsen the ([^.]*?) characteristics? of [^.]*? by (\d|one)/i.exec(s))) {
+    if (/\bsave\b/i.test(x[1])) m.sv = -n(x[2]);
+    if (/leadership/i.test(x[1])) m.ld = -n(x[2]);
+    if (/objective control/i.test(x[1])) m.oc = -n(x[2]);
+    if (/\bmove\b/i.test(x[1])) m.mv = -n(x[2]);
+  }
+  if ((x = /(add|subtract) (\d|one) (?:to|from) the (?:objective control|oc) characteristic/i.exec(s))) m.oc = (x[1].toLowerCase() === 'add' ? 1 : -1) * n(x[2]);
+  if ((x = /(add|subtract) (\d)"? (?:to|from) the (?:move|m) characteristic/i.exec(s))) m.mv = (x[1].toLowerCase() === 'add' ? 1 : -1) * +x[2];
   if ((x = /(subtract|add) (\d|one) (?:from|to) the toughness characteristic/i.exec(s))) m.t = (x[1].toLowerCase() === 'add' ? 1 : -1) * n(x[2]);
   if ((x = /feel no pain (\d)\+/i.exec(s))) m.fnp = +x[1];
   if ((x = /(\d)\+ invulnerable save/i.exec(s))) m.inv = +x[1];
@@ -690,6 +698,8 @@ const MOD_TEXT = {
   lethal: () => '[LETHAL HITS]', sustained: v => `[SUSTAINED HITS ${v}]`, dev: () => '[DEVASTATING WOUNDS]', ignoresCover: () => '[IGNORES COVER]', lance: () => '[LANCE]',
   cover: () => 'benefit of cover', rrHit: v => (v === '1' ? 're-roll hit rolls of 1' : 're-roll hit rolls'), rrWound: v => (v === '1' ? 're-roll wound rolls of 1' : 're-roll wound rolls'),
   rrSave: v => (v === '1' ? 're-roll saves of 1' : 're-roll saves'),
+  sv: v => (v < 0 ? `armour save worse by ${-v}` : `armour save better by ${v}`), ld: v => (v < 0 ? `Leadership worse by ${-v}` : `Leadership better by ${v}`),
+  oc: v => `${v > 0 ? '+' : '−'}${Math.abs(v)} OC`, mv: v => `${v > 0 ? '+' : '−'}${Math.abs(v)}" Move`, giveCover: () => 'its targets have the benefit of cover',
 };
 export const modsText = m => Object.entries(m).map(([k, v]) => MOD_TEXT[k]?.(v)).filter(Boolean).join(', ');
 
@@ -706,7 +716,8 @@ export function parseEffects(effectText) {
     const filter = /\bmelee attack|\bmelee weapon/i.test(s) ? 'melee' : /\branged attack|\branged weapon|shoot/i.test(s) ? 'ranged' : null;
     const attacked = /attack targets|targets? (?:your|this|that|the) [\w' -]*unit|targeting (?:your|this|that) unit|allocated to|models in (?:your|this|that) unit have (?:a |the )?(?:\d\+ invulnerable|feel no pain|benefit of cover)/i.test(s)
       || ((mods.fnp || mods.inv || mods.cover || mods.rrSave || mods.dmg) && !/makes? an? (?:melee |ranged )?attack/i.test(s));
-    out.push({ side: enemy ? 'enemy' : 'friendly', when: attacked ? 'attacked' : 'attacking', filter, mods, text: s });
+    const passive = Object.keys(mods).every(k => ['ld', 'oc', 'mv'].includes(k));
+    out.push({ side: enemy ? 'enemy' : 'friendly', when: passive ? 'status' : attacked || mods.sv || mods.t ? 'attacked' : 'attacking', filter, mods, text: s });
   }
   return out;
 }
@@ -814,13 +825,14 @@ export function specialCarriers(unit, size, wargear, lost = {}) {
     const o = W.options[i];
     const single = o.cap <= (o.picks || 1) && /^(the |this model)/i.test(o.who);   // one named model takes it
     const key = single ? 'model:' + o.who.toLowerCase() : 'opt:' + i;
-    if (!groups.has(key)) groups.set(key, { key, single, picks: o.picks || 1, weapons: new Map(), combos: o.choices.filter(c => c.length > 1) });
+    if (!groups.has(key)) groups.set(key, { key, single, base: o.replaces[0]?.w || 'extra', picks: o.picks || 1, weapons: new Map(), combos: o.choices.filter(c => c.length > 1) });
     groups.get(key).weapons.set(w, n);
   }
-  let carriers = 0;
+  let named = 0;
+  const pools = new Map();   // models counted per weapon they swapped: the same model can swap two different weapons
   const out = [];
   for (const g of groups.values()) {
-    if (g.single) { carriers += 1; out.push({ key: g.key, single: true, weapons: [...g.weapons.keys()] }); continue; }
+    if (g.single) { named += 1; out.push({ key: g.key, single: true, weapons: [...g.weapons.keys()] }); continue; }
     // combined choices count once; "up to N of the following" counts per model
     let units = 0;
     const seen = new Set();
@@ -832,8 +844,10 @@ export function specialCarriers(unit, size, wargear, lost = {}) {
       units += Math.max(...ws.map(x => g.weapons.get(x)));
       out.push({ key: g.key + ':' + w, single: false, weapons: ws });
     }
-    carriers += Math.ceil(units / g.picks);
+    pools.set(g.base, (pools.get(g.base) || 0) + Math.ceil(units / g.picks));
   }
+  // a unit can never have more carriers than models; a single model is one carrier whatever it holds
+  const carriers = Math.min(size, named + Math.max(0, ...pools.values()));
   return { carriers, groups: out };
 }
 
@@ -910,4 +924,51 @@ export function unitTips(unit, leadNames = []) {
   else if (tough) target = `It's very hard to remove, so park it where the enemy must deal with it and let it soak firepower meant for the rest of your army.`;
   else target = `It's at its best supporting other units — finish off weakened targets and avoid trading with anything tougher than itself.`;
   return `${role} ${target}`;
+}
+
+// ---- battle-shock (core rules 01.07, 08.03) -----------------------------------------------------
+/** At or below half-strength: half the starting models, or half the wounds of a unit of one model. */
+export function atHalfStrength(models) {
+  const ms = (models || []).filter(m => !m.gone), alive = ms.filter(m => m.w > 0);
+  if (!alive.length) return false;
+  return ms.length === 1 ? alive[0].w * 2 <= alive[0].W : alive.length * 2 <= ms.length;
+}
+/** Best Leadership in the unit (any model's Ld is enough): "6+" → 6. */
+export function unitLeadership(pu, state) {
+  const vals = membersOf(pu).map((x, i) => [i, Math.min(...(x.data.models || []).map(m => parseInt(m.Ld) || 99))])
+    .filter(([i]) => !state || state.models.some(m => (m.m ?? 0) === i && m.w > 0)).map(([, v]) => v);
+  const v = Math.min(99, ...vals);
+  return v === 99 ? 7 : v;
+}
+/**
+ * What a rule does to battle-shock: { type: 'test', side, mod } makes a unit test, { type: 'set', side } shocks it
+ * straight away, { type: 'clear' } removes it. Null when it doesn't (including "each time a unit tests…" passives).
+ */
+export function shockEffect(text) {
+  const t = plainText(text);
+  for (const s of t.split(/(?<=\.)\s+(?=[A-Z])/)) {
+    if (!/battle-?shock/i.test(s) || /each time/i.test(s)) continue;
+    if (/no longer battle-?shocked/i.test(s)) return { type: 'clear' };
+    const side = /\b(friendly|your unit|this unit)\b/i.test(s) && !/enemy/i.test(s) ? 'friendly' : 'enemy';
+    if (/\b(must take|must make|takes?|makes?) a battle-?shock (test|roll)/i.test(s)) {
+      const m = /subtract(?:ing)? (\d|one) from (?:that|the)|[-−–](\d) to that battle-?shock/i.exec(s);
+      return { type: 'test', side, mod: m ? -(parseInt(m[1] || m[2]) || 1) : 0 };
+    }
+    if (/\b(that|the target|target|enemy) unit is battle-?shocked/i.test(s) && !/\b(if|while|when|on an? \d)\b/i.test(s)) return { type: 'set', side };
+  }
+  return null;
+}
+/** Rules that change Battle-shock tests of a unit: [{ dice?, mod?, reroll?, text }] from ability text. */
+export function shockModifiers(text) {
+  const out = [];
+  const t = plainText(text);
+  for (const s of t.split(/(?<=\.)\s+(?=[A-Z])/)) {
+    if (!/battle-?shock (test|roll)/i.test(s)) continue;
+    let m;
+    if (/on 3D6/i.test(s)) out.push({ dice: 3, text: s });
+    else if ((m = /(add|subtract) (\d|one) (?:to|from) (?:that|the|those) (?:battle-?shock )?(?:tests?|rolls?)|([+\-−–])(\d) to that battle-?shock/i.exec(s)) && /each time/i.test(s))
+      out.push({ mod: (/add|\+/i.test(m[1] || m[3]) ? 1 : -1) * (parseInt(m[2] || m[4]) || 1), text: s });
+    else if (/re-roll [^.]*battle-?shock/i.test(s)) out.push({ reroll: true, text: s });
+  }
+  return out;
 }

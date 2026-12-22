@@ -509,3 +509,40 @@ ul.conds li { margin-bottom: 4px; }
 .list-item.dim { opacity: .5; }
 .list-item.hot { border-color: #ffc440; }
 .banner.ok { border-left-color: var(--green); background: #0f1d10; }
+
+/* ---- tappable rules words ---- */
+.gl { color: #6fd3e8; text-decoration: underline dotted rgba(111, 211, 232, .6); text-underline-offset: 2px; cursor: help; }
+.gl-pop { position: fixed; z-index: 200; max-width: min(270px, calc(100vw - 24px)); background: #0b171c; border: 1px solid #6fd3e8; border-radius: 3px; padding: 8px 11px 10px; font-size: 13px; line-height: 1.4; color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, .65); }
+.gl-pop b { display: block; color: #6fd3e8; text-transform: uppercase; font-size: 11px; letter-spacing: .1em; margin-bottom: 3px; }
+.gl-pop::after { content: ''; position: absolute; left: var(--tail, 50%); bottom: -6px; width: 10px; height: 10px; margin-left: -5px; background: #0b171c; border: solid #6fd3e8; border-width: 0 1px 1px 0; transform: rotate(45deg); }
+.gl-pop.below::after { bottom: auto; top: -6px; border-width: 1px 0 0 1px; }
+
+/* ---- icons that tell similar units apart ---- */
+.mark { display: inline-block; width: 15px; height: 15px; color: var(--orange-hi); vertical-align: -2px; margin-right: 6px; }
+.mark.num { font: 700 10px/14px var(--robot); text-align: center; border: 1px solid var(--orange-hi); border-radius: 50%; }
+.tile > .mark { position: absolute; top: 7px; left: 6px; margin: 0; }
+.tile-diff { font-size: 9px; line-height: 1.1; color: var(--orange-hi); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- fight phase: greyed-out units ---- */
+.tile.out { opacity: .38; filter: grayscale(1); }
+.list-item.out { opacity: .4; filter: grayscale(1); cursor: default; }
+.list-item.out:active { transform: none; border-color: var(--line); background: var(--panel); }
+
+/* ---- battle-shock ---- */
+.flag.shock { background: #8c3fc4; color: #fff; }
+.tile.shocked { border-color: #8c3fc4; }
+.banner.shock { border-left-color: #a65be0; background: #1c1026; }
+
+/* ---- range circles ---- */
+.rings { margin: 6px 0 10px; }
+.rings svg { display: block; }
+.rings-cap { text-align: center; font-size: 12px; color: var(--muted); }
+.rings-key { font-size: 12px; line-height: 1.4; color: var(--muted); margin-top: 6px; }
+.ring-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ring-card { background: var(--panel); border: 1px solid var(--line); padding: 8px; min-width: 0; font-size: 12px; }
+.ring-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; min-width: 30px; justify-content: center; border: 1px solid var(--line); background: var(--panel2); color: var(--ring); font: 700 11px/1 var(--robot); padding: 0 6px; border-radius: 2px; }
+.ring-btn i { width: 14px; height: 14px; border-radius: 50%; border: 1.500px solid var(--ring); background: radial-gradient(circle, var(--ring) 0 2px, transparent 2.500px 3.500px, var(--ring) 3.500px 4.500px, transparent 5px); }
+.round-pop { position: absolute; inset: 0; z-index: 80; background: rgba(4, 6, 6, .95); display: grid; place-items: center; padding: 20px; }
+.round-card { width: 100%; max-width: 340px; text-align: center; }
+.round-n { font: 700 18px/1.2 var(--robot); letter-spacing: .16em; color: var(--orange-hi); margin-bottom: 10px; }
+.round-card .btn { width: 100%; margin-top: 8px; }

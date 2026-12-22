@@ -16,7 +16,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
   const melee = weapon.type === 'Melee';
   const opts = {
     count: count || unit.wargear?.[weapon.name] || 1, distance: dist, engaged: !!attackerState.engaged, move: attackerState.move,
-    phase, cover: false, hitMod: 0, woundMod: 0, targetVisible: true, attackerIsMV: !!isMV, critHit: 6, precision: false,
+    phase, cover: false, targetVisible: true, attackerIsMV: !!isMV, precision: false,
   };
   // every effect / re-roll starts switched on, except abilities whose text has a condition
   const on = new Map([...effects.map(e => [e.id, true]), ...rerolls.map((x, i) => ['rr' + i, !x.conditional])]);
@@ -49,6 +49,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
         if (m.dev) kw.push('Devastating Wounds');
         if (m.ignoresCover) kw.push('Ignores Cover');
         if (m.lance) kw.push('Lance');
+        if (m.giveCover && !melee) fx.cover = true;
         if (m.rrHit) fx.rrHit = best(fx.rrHit, m.rrHit);
         if (m.rrWound) fx.rrWound = best(fx.rrWound, m.rrWound);
       } else {   // effects on the target unit (when it is attacked)
@@ -57,6 +58,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
         if (m.ap) profile.AP = Math.min(0, (parseInt(profile.AP) || 0) + m.ap);   // "worsen the AP of that attack"
         if (m.cover) fx.cover = true;
         if (m.t) def.T = Math.max(1, def.T + m.t);
+        if (m.sv) { def.Sv = Math.min(7, def.Sv - m.sv); if (def.otherGroup) def.otherGroup = { ...def.otherGroup, Sv: Math.min(7, def.otherGroup.Sv - m.sv) }; }
         if (m.fnp) def.fnp = def.fnp ? Math.min(def.fnp, m.fnp) : m.fnp;
         if (m.inv) def.inv = def.inv ? Math.min(def.inv, m.inv) : m.inv;
         if (m.dmg) fx.dmg += m.dmg;
@@ -65,7 +67,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     }
     rerolls.forEach((x, i) => { if (on.get('rr' + i)) fx[x.key] = best(fx[x.key], x.value); });
     if (kw.length) profile.kw = [profile.kw, ...kw].filter(Boolean).join(', ');
-    plan = planAttack(profile, target, def, { ...opts, hitMod: opts.hitMod + fx.hit, woundMod: opts.woundMod + fx.wound, cover: opts.cover || fx.cover, critHit: Math.min(opts.critHit, fx.crit) });
+    plan = planAttack(profile, target, def, { ...opts, hitMod: fx.hit, woundMod: fx.wound, cover: opts.cover || fx.cover, critHit: fx.crit });
     if (plan.twin) fx.rrWound = 'all';
     if (snap && !plan.torrent) {   // snap shooting (core 15.09): unmodified 6s only, not critical, no hit re-rolls
       plan.hitNeed = 6; fx.rrHit = null;
@@ -73,7 +75,7 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
     }
     if (fx.dmg && plan.D.fixed != null) plan.D = { fixed: Math.max(1, plan.D.fixed + fx.dmg) };
     else if (fx.dmg) fx.notes.push('−1 Damage: subtract 1 from each damage roll (minimum 1)');
-    r.critHit = snap ? 7 : Math.min(opts.critHit, fx.crit);
+    r.critHit = snap ? 7 : fx.crit;
   }
 
   const header = () => {
@@ -124,9 +126,6 @@ export function attackWizard({ unit, weapon, profile: baseProfile, target, targe
       !melee ? toggle(opts.cover || fx.cover, 'Target has the benefit of cover', v => { opts.cover = v; setup(); }) : null,
       plan.precision && def.attached && (def.hasChar || opts.precision) ? toggle(opts.precision, 'Precision: allocate attacks to the attached CHARACTER first', v => { opts.precision = v; setup(); }) : null,
       plan.ab.indirect ? toggle(!opts.targetVisible, 'Target is not visible (indirect shooting)', v => { opts.targetVisible = !v; setup(); }) : null,
-      h('div', { class: 'field' }, h('label', {}, 'Other hit modifiers'), seg([[-1, '−1'], [0, '0'], [1, '+1']], opts.hitMod, v => { opts.hitMod = v; setup(); })),
-      h('div', { class: 'field' }, h('label', {}, 'Other wound modifiers'), seg([[-1, '−1'], [0, '0'], [1, '+1']], opts.woundMod, v => { opts.woundMod = v; setup(); })),
-      h('div', { class: 'field' }, h('label', {}, 'Critical hits on'), seg([[6, '6'], [5, '5+'], [4, '4+']], r.critHit, v => { opts.critHit = v; setup(); })),
       info([
         ['Attacks', attacksTxt],
         ['To hit', plan.torrent ? 'Automatic' : `${plan.hitNeed}+ (${r.critHit > 6 ? 'no critical hits' : 'critical ' + r.critHit + (r.critHit < 6 ? '+' : '')})${fx.rrHit ? ' · re-roll ' + rrText(fx.rrHit) : ''}`],

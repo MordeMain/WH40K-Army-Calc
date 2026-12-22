@@ -3,9 +3,12 @@ import { loadIndex, loadFaction } from './data.js';
 import { getArmies, getArmy, saveArmy, deleteArmy, uid } from './store.js';
 import { sizeOptions, defaultSize, defaultWargear, canBeSecondLeader, takesTwoLeaders, wargearRules, sizeRange, warlordStatus, warlordRule, wargearItems, unitTips } from './rules.js';
 import { playScreen } from './play.js';
+import { startGlossary } from './glossary.js';
+import { unitMarks, markIcon } from './marks.js';
 import { getPhoto, avatar, photoField, loadPhotos, downloadPhotos, photosDownloaded } from './photos.js';
 
 const app = document.getElementById('app');
+startGlossary();
 let cleanup = null;
 
 function shell(title, { back, right } = {}) {
@@ -213,6 +216,8 @@ async function armyEditor(id) {
     h('div', { class: 'sec-title' }, 'UNITS', h('button', { class: 'btn small', onclick: addUnit }, '+ Add unit')),
     h('div', { class: 'list' }, (() => {
       const byUid = new Map(army.units.map(u => [u.uid, u]));
+      // icons that tell apart units with the same datasheet
+      const marks = unitMarks(army.units.map(u => ({ uid: u.uid, data: f.units.find(x => x.id === u.unitId), size: u.size, wargear: u.wargear || {}, enhancement: u.enhancementName ? { name: u.enhancementName } : null, name: u.name })).filter(u => u.data));
       const row = (u, child) => {
         const i = army.units.indexOf(u);
         const enh = u.enhancementName ? ` · ★ ${u.enhancementName}` : '';
@@ -220,7 +225,7 @@ async function armyEditor(id) {
         return h('button', { class: 'list-item' + (child ? ' child' : ''), onclick: () => editUnit(i) },
           child ? h('span', { class: 'attach-ico' }, '↳') : null,
           h('div', { class: 'li-badge' + (child ? ' lead' : '') }, avatar(u.name, getPhoto(u.unitId))),
-          h('div', { class: 'li-main' }, h('b', {}, u.nick || u.name, u.uid === army.warlordUid && wl.current ? h('span', { class: 'wl-tag' }, ' ♛ Warlord') : null),
+          h('div', { class: 'li-main' }, h('b', {}, markIcon(marks.get(u.uid)), u.nick || u.name, u.uid === army.warlordUid && wl.current ? h('span', { class: 'wl-tag' }, ' ♛ Warlord') : null),
             h('small', {}, child ? `${data?.support ? 'Support' : 'Leader'} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}` : `${u.size} model${u.size > 1 ? 's' : ''} · ${(u.points || 0) + (u.enhancementCost || 0)} pts${enh}`)), h('span', { class: 'chev' }, '›'));
       };
       const out = [];
