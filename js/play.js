@@ -809,28 +809,52 @@ async function gameScreen(code, role, { shell, setCleanup }) {
       h('button', { class: 'btn big', onclick: () => s2.close() }, 'OK')));
   }
 
-  /** Stratagems that let a unit shoot or fight (e.g. Fire Overwatch): pick a weapon, then the target, then roll. */
+  /**
+   * Stratagems and rules that let a unit shoot or fight (e.g. Fire Overwatch). The unit uses ALL its weapons:
+   * the list stays open, ticks off each weapon once it has been resolved, and closes with "Finish".
+   */
   function actionAttack(unit, action, name, onlyTarget = null) {
-    const s = unitState(me, unit.uid);
     const mem = membersOf(unit);
     const isMV = mem.some(x => defence(x.data).isMV);
-    const melee = action.type === 'fight';
-    const left = mem.map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0), s.lost?.[mi] || {}));
-    const boxes = mem.flatMap((x, mi) => x.data.weapons.filter(w => melee === (w.type === 'Melee')).filter(w => (left[mi][w.name] ?? 0) > 0)
-      .map(w => ({ x, mi, w, count: left[mi][w.name] })));
-    const sh = sheet(`${name}: choose a weapon`);
-    sh.body.append(h('div', { class: 'pad' },
-      action.snap ? h('p', { class: 'banner' }, 'Snap shooting: each attack only hits on an unmodified 6 (not a critical hit), no hit re-rolls, and the target must be visible and within 24".') : null,
-      boxes.length ? h('div', { class: 'aboxes' }, boxes.map(({ x, mi, w, count }) => h('button', { class: 'abox', onclick: () => {
-        sh.close();
-        const extra = { key: `${mi}:${w.name}`, count, isMV, by: mem.length > 1 ? x.name : '', snap: !!action.snap, forced: true, onlyTarget };
-        if (w.profiles.length === 1) return targetPicker(unit, w, w.profiles[0], extra);
-        const s2 = sheet('Choose profile: ' + w.name);
-        s2.body.append(h('div', { class: 'aboxes pad' }, w.profiles.map(p => h('button', { class: 'abox', onclick: () => { s2.close(); targetPicker(unit, w, p, extra); } },
-          h('b', {}, p.name), h('div', { class: 'abox-prof' }, `${p.range}" · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`)))));
-      } },
-        h('div', { class: 'abox-top' }, h('b', {}, w.name, mem.length > 1 ? h('small', { class: 'by' }, ' · ' + x.name) : null), h('span', { class: 'cnt' }, '×' + count)),
-        w.profiles.map(p => h('div', { class: 'abox-prof' }, `${w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`))))) : h('p', { class: 'muted' }, `${unit.name} has no ${melee ? 'melee' : 'ranged'} weapons left.`)));
+    const melee = action.type === 'fight', done = new Set();   // weapons used in THIS action (not the turn's normal shooting)
+    const deck = melee ? 0 : firingDeck(unit.data);
+    let deckUsed = 0;
+    const leftOf = (u, s) => membersOf(u).map((x, mi) => wargearLeft(x.data, x.size, x.wargear, s.models.filter(m => (m.m ?? 0) === mi && m.w > 0), s.lost?.[mi] || {}));
+    const oneShot = w => w.profiles.every(p => /one shot/i.test(p.kw || ''));
+    const weapons = () => {
+      const s = unitState(me, unit.uid), left = leftOf(unit, s);
+      const own = mem.flatMap((x, mi) => x.data.weapons.filter(w => melee === (w.type === 'Melee') && (left[mi][w.name] ?? 0) > 0)
+        .map(w => ({ id: `${mi}:${w.name}`, key: `${mi}:${w.name}`, x, w, count: left[mi][w.name], by: mem.length > 1 ? x.name : '' })))
+        .filter(o => done.has(o.id) || !(oneShot(o.w) && (s.oneShot || []).includes(o.key)));
+      // Firing Deck X (24.14): a transport also shoots with up to X weapons of the models inside
+      const carried = !deck ? [] : cargoOf(me, unit.uid).flatMap(pu => { const lf = leftOf(pu, unitState(me, pu.uid)); return membersOf(pu).flatMap((x, mi) =>
+        x.data.weapons.filter(w => w.type !== 'Melee' && (lf[mi][w.name] ?? 0) > 0 && !oneShot(w)).map(w => {
+          const id = `fd:${pu.uid}:${mi}:${w.name}`, count = Math.min(Math.max(0, deck - deckUsed), lf[mi][w.name]);
+          return { id, key: `fd${count}:${pu.uid}:${mi}:${w.name}`, x, w, count, by: x.name + ' (Firing Deck)', fd: true };
+        })); });
+      return [...own, ...carried.filter(o => o.count > 0 || done.has(o.id))];
+    };
+    const sh = sheet(`${name}: ${melee ? 'fight' : 'shoot'}`, { full: true });
+    const use = o => {
+      const extra = { key: o.key, count: o.count, isMV, by: o.by, snap: !!action.snap, forced: true, onlyTarget,
+        onApplied: () => { done.add(o.id); if (o.fd) deckUsed += o.count; draw(); } };
+      if (o.w.profiles.length === 1) return targetPicker(unit, o.w, o.w.profiles[0], extra);
+      const s2 = sheet('Choose profile: ' + o.w.name);
+      s2.body.append(h('div', { class: 'aboxes pad' }, o.w.profiles.map(p => h('button', { class: 'abox', onclick: () => { s2.close(); targetPicker(unit, o.w, p, extra); } },
+        h('b', {}, p.name), h('div', { class: 'abox-prof' }, `${p.range}${p.range === 'Melee' ? '' : '"'} · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`)))));
+    };
+    const draw = () => {
+      const list = weapons(), rest = list.filter(o => !done.has(o.id)).length;
+      clear(sh.body).append(h('div', { class: 'pad' },
+        action.snap ? h('p', { class: 'banner' }, 'Snap shooting: each attack only hits on an unmodified 6 (not a critical hit), no hit re-rolls, and the target must be visible and within 24".') : null,
+        list.length ? h('p', { class: 'muted' }, melee ? 'Each model fights with one melee weapon (plus any [EXTRA ATTACKS] weapons). Tap each weapon you use.' : `${unit.name} can shoot with all its ranged weapons, once each. Tap them one by one.`) : null,
+        list.length ? h('div', { class: 'aboxes' }, list.map(o => { const used = done.has(o.id); return h('button', { class: 'abox' + (used ? ' off' : ''), disabled: used ? true : null, onclick: () => use(o) },
+          h('div', { class: 'abox-top' }, h('b', {}, o.w.name, o.by ? h('small', { class: 'by' }, ' · ' + o.by) : null), h('span', { class: 'cnt' }, used ? '✓' : '×' + o.count)),
+          o.w.profiles.map(p => h('div', { class: 'abox-prof' }, `${o.w.profiles.length > 1 ? p.name + ': ' : ''}${p.range === 'Melee' ? 'Melee' : p.range + '"'} · A${p.A} · S${p.S} · AP${p.AP} · D${p.D}`)),
+          used ? h('div', { class: 'why' }, melee ? 'Already fought' : 'Already fired') : null); })) : h('p', { class: 'muted' }, `${unit.name} has no ${melee ? 'melee' : 'ranged'} weapons left.`),
+        h('button', { class: 'btn big' + (rest ? ' ghost' : ''), onclick: () => sh.close() }, !done.size ? 'Close' : rest ? `Finish (${rest} weapon${rest > 1 ? 's' : ''} not used)` : 'Finish')));
+    };
+    draw();
   }
 
   /** Stratagems that roll dice for mortal wounds (Explosives, Crushing Impact…). */
@@ -1184,7 +1208,7 @@ async function gameScreen(code, role, { shell, setCleanup }) {
         await reactWait(tRole, { kind: 'targeted', role: me, uid: unit.uid, name: unit.name, targetRole: tRole, targetUid: t.uid, targetName: t.name }, `${unit.name} targets ${t.name}`);
       }
       ts = unitState(tRole, t.uid) || ts;
-      attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: args => apply({ ...args, targetRole: tRole }), ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
+      attackWizard({ unit, weapon: w, profile: p, target: t, targetState: ts, attackerState: unitState(me, unit.uid), dist: unitState(me, unit.uid).engaged ? 1 : view.dist, phase: phase(), apply: async args => { const res = await apply({ ...args, targetRole: tRole }); extra?.onApplied?.(); return res; }, ask: (k, pl) => ask(k, { ...pl, to: tRole }), opponentName: nameOf(tRole),
         effects: [...effectsOn(me, unit.uid, 'attacking', w.type).map(e => ({ ...e, side: 'attacker' })), ...effectsOn(tRole, t.uid, 'attacked', w.type).map(e => ({ ...e, side: 'target' })), ...enhEffects(unit, t, tRole, ts, w, extra?.key)],
         rerolls: membersOf(unit).flatMap(m => abilityRerolls(m.data)).filter(x => x.key !== 'rrSave' && (!x.filter || (x.filter === 'melee') === (w.type === 'Melee'))),
         command: extra?.snap ? null : commandFor(me, unit), snap: !!extra?.snap, targetTags: unitTags(tRole, t.uid),
